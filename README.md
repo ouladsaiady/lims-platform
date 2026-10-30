@@ -1,28 +1,34 @@
-# LIMS API
+# LIMS Platform
 
-A Laboratory Information Management System REST API built with Flask and MySQL.
+A multi-laboratory Laboratory Information Management System (LIMS) built with Python, Flask, SQLAlchemy, and MySQL.
 
-This project simulates a laboratory workflow from patient registration through test results.
+LIMS Platform is an ongoing software development project designed to manage laboratory workflows, from patient registration and laboratory orders to sample tracking, testing, and result management.
 
-## Workflow
+The project currently provides a REST API backend with JWT authentication, multi-laboratory support, database migrations, automated testing, and API documentation.
+
+**Project status:** Backend development in progress. React frontend and deployment are planned.
+
+## Laboratory Workflow
+
+The application models the following workflow:
 
 ```text
 Patient → Order → Sample → Test → Result
 ```
 
-### Sample Workflow
+### Sample Status
 
 ```text
 RECEIVED → PROCESSING → TESTING → COMPLETED
 ```
 
-### Test Workflow
+### Test Status
 
 ```text
 ORDERED → IN_PROGRESS → COMPLETED
 ```
 
-### Result Workflow
+### Result Status
 
 ```text
 PRELIMINARY → FINAL
@@ -30,35 +36,90 @@ PRELIMINARY → FINAL
 
 ## Features
 
-* Patient management
-* Laboratory order management
-* Sample tracking
-* Laboratory test management
-* Test result management
-* Workflow status validation
-* Duplicate record protection
-* Input validation
-* MySQL database integration
-* Created-at timestamps
-* RESTful API endpoints
-* Automated testing with pytest
-* Swagger / OpenAPI documentation
-* GitHub Actions CI
+### Laboratory Management
+- Multi-laboratory architecture
+- Laboratory-specific patient data
+- Data isolation between laboratories
+- Laboratory and user database models
 
-## Tech Stack
+### Patient and Laboratory Workflow
+- Patient management
+- Laboratory order management
+- Sample tracking
+- Laboratory test management
+- Test result management
+- Workflow status validation
+- Input validation
+- Duplicate record protection
 
-* Python
-* Flask
-* Flask-SQLAlchemy
-* MySQL
-* PyMySQL
-* pytest
-* Swagger / OpenAPI
-* Postman
-* Git
-* GitHub Actions
+### Authentication and Audit Logging
+- JWT-based authentication
+- User authentication support
+- Audit logging for tracked operations
+
+### Database Management
+- MySQL relational database
+- SQLAlchemy ORM
+- Database relationships
+- Flask-Migrate and Alembic migrations
+
+### Testing and Documentation
+- Automated testing using pytest
+- 50 passing backend tests locally
+- Swagger / OpenAPI documentation
+- GitHub Actions CI workflow
+
+## Technology Stack
+
+**Backend**
+- Python
+- Flask
+- Flask-SQLAlchemy
+- Flask-Migrate
+- JWT authentication
+
+**Database**
+- MySQL
+- PyMySQL
+- SQLAlchemy
+- Alembic
+
+**Testing**
+- pytest
+- Postman
+- GitHub Actions
+
+**Documentation**
+- Swagger / OpenAPI
+
+**Planned Frontend**
+- React
+- JavaScript
+- HTML / CSS
+
+## Project Structure
+
+```text
+lims-platform/
+├── app.py
+├── test_app.py
+├── requirements.txt
+├── README.md
+├── .gitignore
+├── migrations/
+│   ├── env.py
+│   ├── alembic.ini
+│   └── versions/
+├── static/
+│   └── swagger.json
+└── .github/
+    └── workflows/
+        └── python-tests.yml
+```
 
 ## Main API Endpoints
+
+The API includes endpoints for managing patients, orders, samples, tests, and results.
 
 ```text
 GET    /patients
@@ -87,7 +148,7 @@ GET    /results/{id}
 PATCH  /results/{id}/status
 ```
 
-## Relationship Endpoints
+### Relationship Endpoints
 
 ```text
 GET /patients/{id}/orders
@@ -96,72 +157,133 @@ GET /samples/{id}/tests
 GET /orders/{id}/results
 ```
 
-## Swagger Documentation
-
-Start the application:
-
-```bash
-python3 app.py
-```
-
-Then open:
-
-```text
-http://127.0.0.1:5000/docs
-```
-
-Swagger UI allows API endpoints to be viewed and tested directly in the browser.
+**Note:** Authentication requirements may apply to protected endpoints.
 
 ## Installation
 
-Clone the repository:
+### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/ouladsaiady/lims-api.git
-cd lims-api
+git clone https://github.com/ouladsaiady/lims-platform.git
+cd lims-platform
 ```
 
-Create a virtual environment:
+The repository is currently private, so GitHub access is required.
+
+### 2. Create a Virtual Environment
 
 ```bash
 python3 -m venv venv
 source venv/bin/activate
 ```
 
-Install dependencies:
+### 3. Install Dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Create a `.env` file:
+### 4. Configure Environment Variables
 
-```text
+Create a `.env` file containing your local configuration:
+
+```env
 DATABASE_URL=mysql+pymysql://YOUR_USER:YOUR_PASSWORD@localhost/lims_db
+TEST_DATABASE_URL=mysql+pymysql://YOUR_USER:YOUR_PASSWORD@localhost/lims_test_db
+JWT_SECRET_KEY=REPLACE_WITH_A_SECURE_RANDOM_SECRET
 ```
 
-Start the application:
+Create the corresponding MySQL databases and configure database permissions before running migrations.
+
+**Security:** Never commit `.env`, database passwords, JWT secrets, or real patient information to GitHub.
+
+### 5. Apply Database Migrations
+
+```bash
+flask db upgrade
+```
+
+### 6. Start the Application
 
 ```bash
 python3 app.py
 ```
 
-## Automated Tests
+## API Documentation
 
-Run:
-
-```bash
-pytest -q
-```
-
-Current test suite:
+With the application running locally, open:
 
 ```text
-12 passed
+http://127.0.0.1:5000/docs
 ```
 
-GitHub Actions automatically runs the test suite whenever code is pushed to the `main` branch.
+Swagger UI provides interactive API documentation.
+
+## Automated Testing
+
+Run the backend test suite:
+
+```bash
+LIMS_TESTING=1 pytest -q
+```
+
+The application uses a separate test database when testing mode is enabled.
+
+**Latest locally verified result:**
+
+```text
+50 passed
+```
+
+The project also includes a GitHub Actions workflow for automated testing.
+
+## Database Migrations
+
+Database schema changes are managed using Flask-Migrate and Alembic.
+
+Useful commands:
+
+```bash
+flask db upgrade
+flask db current
+flask db check
+```
+
+The migration history includes the initial database schema, user and laboratory tables, and laboratory relationships.
+
+## Development Roadmap
+
+### Implemented
+- [x] Flask REST API
+- [x] MySQL database integration
+- [x] Patient, order, sample, test, and result models
+- [x] Workflow status validation
+- [x] JWT authentication foundation
+- [x] Multi-laboratory data isolation
+- [x] Audit logging
+- [x] Database migrations
+- [x] Automated backend tests
+- [x] Swagger documentation
+- [x] GitHub repository and CI workflow
+
+### Planned
+- [ ] React frontend
+- [ ] Login interface
+- [ ] Laboratory dashboard
+- [ ] Patient and order management screens
+- [ ] Sample tracking interface
+- [ ] Test and result management screens
+- [ ] Role-based access control
+- [ ] End-to-end testing
+- [ ] Production deployment
+- [ ] Security hardening and production validation
 
 ## Project Purpose
 
-This project was created to practice building a real-world REST API backed by a relational database and to model a simplified laboratory information management workflow.
+LIMS Platform is a software engineering portfolio project inspired by real laboratory operations.
+
+Its purpose is to demonstrate REST API development, relational database design, authentication, multi-tenant architecture, automated testing, and laboratory workflow management.
+
+The long-term goal is to develop a complete web-based laboratory management application.
+
+**Current limitation:** This is a development project and is not validated or approved for managing real clinical patient information.
