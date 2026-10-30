@@ -1,0 +1,19 @@
+venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+*.sql
+# Database and migration backups
+migrations_backup/
+*.bak
+*.sql
+*.sqlite
+*.sqlite3
+
+# Local configuration and secrets
+.env.*
+!.env.example
+
+# Local Git history backup
+.git_backup/
