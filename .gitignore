@@ -17,3 +17,10 @@ migrations_backup/
 
 # Local Git history backup
 .git_backup/
+
+# Local runtime files
+.venv/
+instance/
+frontend/node_modules/
+frontend/dist/
+*.db
