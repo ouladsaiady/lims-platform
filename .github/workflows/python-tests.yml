@@ -27,9 +27,9 @@ jobs:
           --health-retries=5
 
     env:
-      DATABASE_URL: mysql+pymysql://lims_user:Lims123!@127.0.0.1:3306/lims_db
       LIMS_TESTING: "1"
       TEST_DATABASE_URL: mysql+pymysql://lims_user:ci_lims_only_2026@127.0.0.1:3306/lims_test_db
+      PYTHON_DOTENV_DISABLED: "1"
 
     steps:
       - name: Checkout repository
@@ -42,6 +42,36 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Configure test-only JWT secret
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import secrets
+          print(f"JWT_SECRET_KEY={secrets.token_hex(32)}")
+          PY
+
+      - name: Verify isolated test environment
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy.engine import make_url
+
+          if os.environ.get("LIMS_TESTING") != "1":
+              raise SystemExit("LIMS_TESTING must be enabled")
+          if not os.environ.get("JWT_SECRET_KEY"):
+              raise SystemExit("CI test JWT key was not configured")
+          if "DATABASE_URL" in os.environ:
+              raise SystemExit("DATABASE_URL must not be set in CI tests")
+
+          test_url = make_url(os.environ["TEST_DATABASE_URL"])
+          if test_url.database != "lims_test_db":
+              raise SystemExit("CI tests must use the lims_test_db database")
+          if test_url.host not in {"127.0.0.1", "localhost"}:
+              raise SystemExit("CI test database must use the local MySQL service")
+          PY
+
+      - name: Apply database migrations
+        run: flask --app app db upgrade
 
       - name: Run tests
         run: pytest -q
