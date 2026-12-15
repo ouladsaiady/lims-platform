@@ -2,7 +2,10 @@ import os
 
 os.environ["LIMS_TESTING"] = "1"
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import uuid
+import pytest
 from app import (
     app,
     db,
@@ -14,13 +17,16 @@ from app import (
     User,
     Test,
     Result,
+    TestCatalog,
+    QualityControlConfiguration,
+    QualityControlRecord,
     Farm,
     Flock,
     Registration,
 )
 from flask_jwt_extended import create_access_token
 from app import User
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 
 def get_auth_headers():
@@ -3105,7 +3111,7 @@ def test_result_creation_generates_audit_log():
         assert audit.new_values["reference_range"] == "70-100"
         assert audit.new_values["status"] == "PRELIMINARY"
 
-def test_result_finalization_generates_audit_log():
+def test_preliminary_result_cannot_bypass_review_with_legacy_final_status():
     client = app.test_client()
 
     with app.app_context():
@@ -3190,8 +3196,6 @@ def test_result_finalization_generates_audit_log():
 
         result_id = result.id
         reviewer_id = reviewer.id
-        reviewer_username = reviewer.username
-        laboratory_id = lab.id
 
         # Generate JWT for reviewer
         token = create_access_token(
@@ -3209,45 +3213,21 @@ def test_result_finalization_generates_audit_log():
         }
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 400
 
-    response_data = response.get_json()
-
-    assert response_data["previous_status"] == "PRELIMINARY"
-    assert response_data["status"] == "FINAL"
-
-    # Verify result and audit log
+    # Verify the result is unchanged and no release audit was recorded.
     with app.app_context():
         updated_result = db.session.get(Result, result_id)
 
         assert updated_result is not None
-        assert updated_result.status == "FINAL"
+        assert updated_result.status == "PRELIMINARY"
 
         audit = AuditLog.query.filter_by(
             action="STATUS_CHANGE",
             entity_type="Result",
             entity_id=result_id
         ).first()
-
-        assert audit is not None
-
-        # Verify the reviewer who finalized the result
-        assert audit.actor_id == str(reviewer_id)
-        assert audit.actor_username == reviewer_username
-
-        # Verify laboratory information
-        assert audit.laboratory_id == laboratory_id
-
-        # Verify the previous status
-        assert audit.old_values == {
-            "status": "PRELIMINARY"
-        }
-
-        assert audit.new_values == {
-            "status": "FINAL"
-        }
-
-        assert audit.created_at is not None
+        assert audit is None
 
 def test_cannot_get_result_audit_from_another_laboratory():
     client = app.test_client()
@@ -3485,13 +3465,21 @@ def test_can_get_result_audit_from_own_laboratory():
     assert create_response.status_code == 201
     result_id = create_response.get_json()["id"]
 
-    # Reviewer finalizes result
+    submitted = client.post(
+        f"/results/{result_id}/submit",
+        headers={"Authorization": f"Bearer {technician_token}"}
+    )
+    assert submitted.status_code == 200
+    approved = client.patch(
+        f"/results/{result_id}/status",
+        json={"status": "APPROVED"},
+        headers={"Authorization": f"Bearer {reviewer_token}"}
+    )
+    assert approved.status_code == 200
     finalize_response = client.patch(
         f"/results/{result_id}/status",
-        json={"status": "FINAL"},
-        headers={
-            "Authorization": f"Bearer {reviewer_token}"
-        }
+        json={"status": "RELEASED"},
+        headers={"Authorization": f"Bearer {reviewer_token}"}
     )
 
     assert finalize_response.status_code == 200
@@ -3513,7 +3501,7 @@ def test_can_get_result_audit_from_own_laboratory():
 
     audit_logs = data["audit_logs"]
 
-    assert len(audit_logs) == 2
+    assert len(audit_logs) == 4
 
     # Verify result creation audit
     create_audit = audit_logs[0]
@@ -3526,18 +3514,14 @@ def test_can_get_result_audit_from_own_laboratory():
     assert create_audit["new_values"]["result_value"] == "95"
     assert create_audit["created_at"] is not None
 
-    # Verify result finalization audit
-    finalize_audit = audit_logs[1]
+    # Verify result release audit
+    finalize_audit = audit_logs[3]
 
     assert finalize_audit["action"] == "STATUS_CHANGE"
     assert finalize_audit["actor_id"] == str(reviewer_id)
     assert finalize_audit["actor_username"] == reviewer_username
-    assert finalize_audit["old_values"] == {
-        "status": "PRELIMINARY"
-    }
-    assert finalize_audit["new_values"] == {
-        "status": "FINAL"
-    }
+    assert finalize_audit["old_values"]["status"] == "APPROVED"
+    assert finalize_audit["new_values"]["status"] == "RELEASED"
     assert finalize_audit["created_at"] is not None
 
 def test_admin_can_create_employee():
@@ -8788,10 +8772,21 @@ def test_registration_sample_supports_test_and_result_workflow():
     assert listed_result["order_number"] is None
     assert listed_result["sample_number"] == sample_number
 
+    submitted = client.post(
+        f"/results/{result_id}/submit",
+        headers=headers
+    )
+    assert submitted.status_code == 200
+    approved = client.patch(
+        f"/results/{result_id}/status",
+        headers=reviewer_headers,
+        json={"status": "APPROVED"}
+    )
+    assert approved.status_code == 200
     reviewer_response = client.patch(
         f"/results/{result_id}/status",
         headers=reviewer_headers,
-        json={"status": "FINAL"}
+        json={"status": "RELEASED"}
     )
     assert reviewer_response.status_code == 200
 
@@ -8803,7 +8798,7 @@ def test_registration_sample_supports_test_and_result_workflow():
     assert [
         log["action"]
         for log in result_audit.get_json()["audit_logs"]
-    ] == ["CREATE", "STATUS_CHANGE"]
+    ] == ["CREATE", "STATUS_CHANGE", "STATUS_CHANGE", "STATUS_CHANGE"]
 
     with app.app_context():
         test_logs = AuditLog.query.filter_by(
@@ -9530,6 +9525,819 @@ def test_complete_registration_uses_lab_catalog_ids():
         }
     )
     assert foreign_test_registration.status_code == 404
+
+
+def create_interpretation_fixture(result_type="quantitative"):
+    suffix = uuid.uuid4().hex
+    lab = Laboratory(
+        name=f"Interpretation Lab {suffix}",
+        lab_type="environmental"
+    )
+    db.session.add(lab)
+    db.session.flush()
+    users = {}
+    for role in ("admin", "technician", "reviewer"):
+        user = User(
+            username=f"feature_{role}_{suffix}",
+            email=f"feature_{role}_{suffix}@example.com",
+            role=role,
+            laboratory_id=lab.id,
+            is_active=True
+        )
+        user.set_password(f"FeaturePassword-{role}-123!")
+        db.session.add(user)
+        users[role] = user
+    db.session.flush()
+    choices = ["Detected", "Not Detected", "Inconclusive"]
+    catalog = TestCatalog(
+        laboratory_id=lab.id,
+        test_code=f"FEAT-{suffix[:10]}",
+        test_name="Configured analysis",
+        method="Spectrometry",
+        result_type=result_type,
+        unit="units" if result_type == "quantitative" else None,
+        qualitative_values=choices if result_type == "qualitative" else None,
+        qualitative_interpretations=(
+            {"Detected": "Positive", "Not Detected": "Negative",
+             "Inconclusive": "Inconclusive"}
+            if result_type == "qualitative" else None
+        ),
+        reference_min=2.0 if result_type == "quantitative" else None,
+        reference_max=8.0 if result_type == "quantitative" else None,
+        critical_min=1.0 if result_type == "quantitative" else None,
+        critical_max=9.0 if result_type == "quantitative" else None,
+        is_active=True
+    )
+    db.session.add(catalog)
+    db.session.flush()
+    registration = Registration(
+        registration_number=f"REG-FEATURE-{suffix}",
+        laboratory_id=lab.id,
+        registered_by=users["technician"].id,
+        registration_type="environmental",
+        status="PENDING"
+    )
+    db.session.add(registration)
+    db.session.flush()
+    sample = Sample(
+        sample_number=f"SMP-FEATURE-{suffix}",
+        registration_id=registration.id,
+        sample_type="Water",
+        status="RECEIVED"
+    )
+    db.session.add(sample)
+    db.session.flush()
+    test = Test(
+        test_code=catalog.test_code,
+        test_name=catalog.test_name,
+        sample_id=sample.id,
+        catalog_id=catalog.id,
+        status="ORDERED"
+    )
+    db.session.add(test)
+    db.session.commit()
+    tokens = {
+        role: {
+            "Authorization": "Bearer " + create_access_token(
+                identity=str(user.id)
+            )
+        }
+        for role, user in users.items()
+    }
+    return {
+        "laboratory_id": lab.id,
+        "catalog_id": catalog.id,
+        "test_id": test.id,
+        "registration_id": registration.id,
+        "headers": tokens
+    }
+
+
+def test_result_interpretation_snapshots_catalog_thresholds():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+
+    created = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 0.5}
+    )
+    assert created.status_code == 201
+    payload = created.get_json()
+    assert payload["abnormal_flag"] == "LOW"
+    assert payload["is_critical"] is True
+    assert payload["reference_min"] == 2.0
+    assert payload["reference_max"] == 8.0
+
+    changed = client.patch(
+        f"/catalog/tests/{fixture['catalog_id']}",
+        headers=fixture["headers"]["admin"],
+        json={
+            "reference_min": 4,
+            "reference_max": 10,
+            "critical_min": 3,
+            "critical_max": 12
+        }
+    )
+    assert changed.status_code == 200
+    fetched = client.get(
+        f"/results/{payload['id']}",
+        headers=fixture["headers"]["technician"]
+    )
+    assert fetched.status_code == 200
+    assert fetched.get_json()["reference_min"] == 2.0
+    assert fetched.get_json()["reference_range"] == "2.0 - 8.0"
+
+
+def test_qualitative_result_uses_configured_interpretation():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture("qualitative")
+
+    response = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": "Detected"}
+    )
+    assert response.status_code == 201
+    assert response.get_json()["interpretation"] == "Positive"
+    assert response.get_json()["abnormal_flag"] == "ABNORMAL"
+
+
+def test_qc_blocks_release_until_required_controls_pass():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+        original_test = db.session.get(Test, fixture["test_id"])
+        original_sample = db.session.get(Sample, original_test.sample_id)
+        unrelated_sample = Sample(
+            sample_number=f"OTHER-{uuid.uuid4().hex[:12]}",
+            registration_id=original_sample.registration_id,
+            sample_type=original_sample.sample_type,
+            status="RECEIVED"
+        )
+        db.session.add(unrelated_sample)
+        db.session.flush()
+        unrelated_test = Test(
+            test_code=f"OTHER-{uuid.uuid4().hex[:10]}",
+            test_name="Unrelated analysis",
+            sample_id=unrelated_sample.id,
+            catalog_id=fixture["catalog_id"],
+            status="ORDERED"
+        )
+        db.session.add(unrelated_test)
+        db.session.commit()
+        unrelated_test_id = unrelated_test.id
+
+    result = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 5}
+    ).get_json()
+    configuration = client.post(
+        "/quality-control/configurations",
+        headers=fixture["headers"]["admin"],
+        json={
+            "catalog_id": fixture["catalog_id"],
+            "control_type": "REFERENCE_STANDARD",
+            "expected_value": "10",
+            "tolerance": 0.2,
+            "validity_hours": 1
+        }
+    )
+    assert configuration.status_code == 201
+    config_id = configuration.get_json()["id"]
+    assert configuration.get_json()["validity_hours"] == 1
+
+    legacy_release = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "FINAL"}
+    )
+    assert legacy_release.status_code == 400
+    assert client.post(
+        f"/results/{result['id']}/submit",
+        headers=fixture["headers"]["technician"]
+    ).status_code == 200
+    assert client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    ).status_code == 200
+
+    blocked = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert blocked.status_code == 409
+
+    unrelated_pass = client.post(
+        "/quality-control/records",
+        headers=fixture["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": unrelated_test_id,
+            "observed_value": "10"
+        }
+    )
+    assert unrelated_pass.status_code == 201
+    assert unrelated_pass.get_json()["status"] == "PASS"
+    unrelated_block = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert unrelated_block.status_code == 409
+
+    failed = client.post(
+        "/quality-control/records",
+        headers=fixture["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture["test_id"],
+            "observed_value": "11"
+        }
+    )
+    assert failed.status_code == 201
+    assert failed.get_json()["status"] == "FAIL"
+    still_blocked = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert still_blocked.status_code == 409
+    with app.app_context():
+        failed_record = db.session.get(
+            QualityControlRecord, failed.get_json()["id"]
+        )
+        failed_record.created_at = datetime.now(timezone.utc) - timedelta(hours=3)
+        db.session.commit()
+
+    passed = client.post(
+        "/quality-control/records",
+        headers=fixture["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture["test_id"],
+            "observed_value": "10.1"
+        }
+    )
+    assert passed.status_code == 201
+    assert passed.get_json()["status"] == "PASS"
+    with app.app_context():
+        stale_record = db.session.get(
+            QualityControlRecord, passed.get_json()["id"]
+        )
+        stale_record.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        db.session.commit()
+    stale_block = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert stale_block.status_code == 409
+    assert stale_block.get_json()["quality_control"][0]["status"] == "STALE"
+
+    fresh_pass = client.post(
+        "/quality-control/records",
+        headers=fixture["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture["test_id"],
+            "observed_value": "10.1"
+        }
+    )
+    assert fresh_pass.status_code == 201
+    updated_configuration = client.patch(
+        f"/quality-control/configurations/{config_id}",
+        headers=fixture["headers"]["admin"],
+        json={"expected_value": "9"}
+    )
+    assert updated_configuration.status_code == 200
+    invalidated = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert invalidated.status_code == 409
+    cannot_disable = client.patch(
+        f"/quality-control/configurations/{config_id}",
+        headers=fixture["headers"]["admin"],
+        json={"is_active": False}
+    )
+    assert cannot_disable.status_code == 409
+    cannot_make_optional = client.patch(
+        f"/quality-control/configurations/{config_id}",
+        headers=fixture["headers"]["admin"],
+        json={"is_required": False}
+    )
+    assert cannot_make_optional.status_code == 409
+    current_pass = client.post(
+        "/quality-control/records",
+        headers=fixture["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture["test_id"],
+            "observed_value": "9"
+        }
+    )
+    assert current_pass.status_code == 201
+    released = client.patch(
+        f"/results/{result['id']}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert released.status_code == 200
+
+
+def test_review_permissions_transitions_and_correction_reasons():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+    result = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 5}
+    ).get_json()
+    result_id = result["id"]
+
+    submitted = client.post(
+        f"/results/{result_id}/submit",
+        headers=fixture["headers"]["technician"],
+    )
+    assert submitted.status_code == 200
+    forbidden = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["technician"],
+        json={"status": "APPROVED"}
+    )
+    assert forbidden.status_code == 403
+    rejected_without_reason = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "REJECTED"}
+    )
+    assert rejected_without_reason.status_code == 400
+    rejected = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "REJECTED", "reason": "Repeat measurement"}
+    )
+    assert rejected.status_code == 200
+    resubmitted = client.post(
+        f"/results/{result_id}/submit",
+        headers=fixture["headers"]["technician"],
+    )
+    assert resubmitted.status_code == 200
+    approved = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    )
+    assert approved.status_code == 200
+    missing_reason = client.patch(
+        f"/results/{result_id}",
+        headers=fixture["headers"]["reviewer"],
+        json={"result_value": 6}
+    )
+    assert missing_reason.status_code == 400
+    corrected = client.patch(
+        f"/results/{result_id}",
+        headers=fixture["headers"]["reviewer"],
+        json={"result_value": 6, "reason": "Corrected transcription"}
+    )
+    assert corrected.status_code == 200
+    assert corrected.get_json()["status"] == "PENDING_REVIEW"
+    assert corrected.get_json()["reference_min"] == 2.0
+
+    client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    )
+    released = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert released.status_code == 200
+    blocked_correction = client.patch(
+        f"/results/{result_id}",
+        headers=fixture["headers"]["reviewer"],
+        json={"result_value": 7, "reason": "Late correction"}
+    )
+    assert blocked_correction.status_code == 409
+
+
+def test_legacy_final_requires_audited_re_review_before_release():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+        reviewer = User.query.filter_by(
+            laboratory_id=fixture["laboratory_id"],
+            role="reviewer"
+        ).first()
+        result = Result(
+            test_id=fixture["test_id"],
+            result_value="5",
+            status="FINAL",
+            released_by=reviewer.id,
+            released_at=datetime.now(timezone.utc)
+        )
+        db.session.add(result)
+        db.session.commit()
+        result_id = result.id
+
+    missing_reason = client.post(
+        f"/results/{result_id}/legacy-review",
+        headers=fixture["headers"]["reviewer"],
+        json={}
+    )
+    assert missing_reason.status_code == 400
+    unauthorized = client.post(
+        f"/results/{result_id}/legacy-review",
+        headers=fixture["headers"]["technician"],
+        json={"reason": "Authorized re-review"}
+    )
+    assert unauthorized.status_code == 403
+
+    reopened = client.post(
+        f"/results/{result_id}/legacy-review",
+        headers=fixture["headers"]["reviewer"],
+        json={"reason": "Legacy result requires current review"}
+    )
+    assert reopened.status_code == 200
+    assert reopened.get_json()["status"] == "PENDING_REVIEW"
+    with app.app_context():
+        stored = db.session.get(Result, result_id)
+        assert stored.released_by is None
+        assert stored.released_at is None
+        history = AuditLog.query.filter_by(
+            action="LEGACY_REVIEW",
+            entity_type="Result",
+            entity_id=result_id
+        ).one()
+        assert history.old_values["status"] == "FINAL"
+        assert history.new_values["status"] == "PENDING_REVIEW"
+        assert history.new_values["reason"] == "Legacy result requires current review"
+
+    approved = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    )
+    assert approved.status_code == 200
+    released = client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    )
+    assert released.status_code == 200
+
+
+def test_qc_and_investigation_are_tenant_isolated():
+    client = app.test_client()
+    with app.app_context():
+        fixture_a = create_interpretation_fixture()
+        fixture_b = create_interpretation_fixture()
+
+    configuration = client.post(
+        "/quality-control/configurations",
+        headers=fixture_b["headers"]["admin"],
+        json={
+            "catalog_id": fixture_b["catalog_id"],
+            "control_type": "BLANK",
+            "expected_value": "0"
+        }
+    )
+    assert configuration.status_code == 201
+    config_id = configuration.get_json()["id"]
+    assert client.get(
+        "/quality-control/configurations",
+        headers=fixture_a["headers"]["admin"]
+    ).get_json() == []
+    foreign_update = client.patch(
+        f"/quality-control/configurations/{config_id}",
+        headers=fixture_a["headers"]["admin"],
+        json={"expected_value": "1"}
+    )
+    assert foreign_update.status_code == 404
+    foreign_record = client.post(
+        "/quality-control/records",
+        headers=fixture_a["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture_a["test_id"],
+            "observed_value": "0"
+        }
+    )
+    assert foreign_record.status_code == 404
+    owned_record = client.post(
+        "/quality-control/records",
+        headers=fixture_b["headers"]["technician"],
+        json={
+            "configuration_id": config_id,
+            "test_id": fixture_b["test_id"],
+            "observed_value": "0"
+        }
+    )
+    assert owned_record.status_code == 201
+    assert client.get(
+        "/quality-control/records",
+        headers=fixture_a["headers"]["admin"]
+    ).get_json() == []
+    assert client.get(
+        f"/quality-control/records?test_id={fixture_b['test_id']}",
+        headers=fixture_a["headers"]["admin"]
+    ).get_json() == []
+    foreign_investigation = client.patch(
+        f"/registrations/{fixture_b['registration_id']}/investigation",
+        headers=fixture_a["headers"]["technician"],
+        json={"investigation_notes": "should not be accessible"}
+    )
+    assert foreign_investigation.status_code == 404
+
+
+def test_registration_report_requires_all_results_released():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+        legacy_result = Result(
+            test_id=fixture["test_id"],
+            result_value="5",
+            status="FINAL"
+        )
+        db.session.add(legacy_result)
+        db.session.commit()
+    unavailable = client.get(
+        f"/registrations/{fixture['registration_id']}/report",
+        headers=fixture["headers"]["reviewer"]
+    )
+    assert unavailable.status_code == 409
+    result = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 5}
+    ).get_json()
+    still_unavailable = client.get(
+        f"/registrations/{fixture['registration_id']}/report",
+        headers=fixture["headers"]["reviewer"]
+    )
+    assert still_unavailable.status_code == 409
+    for status in ("PENDING_REVIEW", "APPROVED", "RELEASED"):
+        if status == "PENDING_REVIEW":
+            transition = client.post(
+                f"/results/{result['id']}/submit",
+                headers=fixture["headers"]["technician"]
+            )
+        else:
+            transition = client.patch(
+                f"/results/{result['id']}/status",
+                headers=fixture["headers"]["reviewer"],
+                json={"status": status}
+            )
+        assert transition.status_code == 200
+    report = client.get(
+        f"/registrations/{fixture['registration_id']}/report",
+        headers=fixture["headers"]["reviewer"]
+    )
+    assert report.status_code == 200
+    payload = report.get_json()
+    assert payload["laboratory"]["name"].startswith("Interpretation Lab")
+    assert payload["samples"][0]["tests"][0]["method"] == "Spectrometry"
+    with app.app_context():
+        foreign_fixture = create_interpretation_fixture()
+    foreign_report = client.get(
+        f"/registrations/{foreign_fixture['registration_id']}/report",
+        headers=fixture["headers"]["reviewer"]
+    )
+    assert foreign_report.status_code == 404
+
+
+def test_concurrent_result_approvals_only_apply_one_transition():
+    with app.app_context():
+        if db.engine.dialect.name != "mysql":
+            pytest.skip("Row-lock concurrency is validated on MySQL")
+        fixture = create_interpretation_fixture()
+
+    client = app.test_client()
+    result = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 5}
+    ).get_json()
+    submitted = client.post(
+        f"/results/{result['id']}/submit",
+        headers=fixture["headers"]["technician"]
+    )
+    assert submitted.status_code == 200
+
+    barrier = Barrier(2)
+
+    def approve():
+        with app.test_client() as concurrent_client:
+            barrier.wait(timeout=10)
+            return concurrent_client.patch(
+                f"/results/{result['id']}/status",
+                headers=fixture["headers"]["reviewer"],
+                json={"status": "APPROVED"}
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = list(executor.map(lambda _: approve(), range(2)))
+
+    assert statuses.count(200) == 1
+    assert statuses.count(400) == 1
+    with app.app_context():
+        approval_audits = [
+            audit for audit in AuditLog.query.filter_by(
+                action="STATUS_CHANGE",
+                entity_type="Result",
+                entity_id=result["id"]
+            ).all()
+            if (audit.new_values or {}).get("status") == "APPROVED"
+        ]
+        assert len(approval_audits) == 1
+
+
+def test_concurrent_result_release_and_correction_serialize():
+    with app.app_context():
+        if db.engine.dialect.name != "mysql":
+            pytest.skip("Row-lock concurrency is validated on MySQL")
+        fixture = create_interpretation_fixture()
+
+    client = app.test_client()
+    result = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": fixture["test_id"], "result_value": 5}
+    ).get_json()
+    result_id = result["id"]
+    assert client.post(
+        f"/results/{result_id}/submit",
+        headers=fixture["headers"]["technician"]
+    ).status_code == 200
+    assert client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    ).status_code == 200
+
+    barrier = Barrier(2)
+
+    def release():
+        with app.test_client() as concurrent_client:
+            barrier.wait(timeout=10)
+            response = concurrent_client.patch(
+                f"/results/{result_id}/status",
+                headers=fixture["headers"]["reviewer"],
+                json={"status": "RELEASED"}
+            )
+            return response.status_code
+
+    def correct():
+        with app.test_client() as concurrent_client:
+            barrier.wait(timeout=10)
+            response = concurrent_client.patch(
+                f"/results/{result_id}",
+                headers=fixture["headers"]["reviewer"],
+                json={
+                    "result_value": 6,
+                    "reason": "Concurrent correction check"
+                }
+            )
+            return response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        release_future = executor.submit(release)
+        correction_future = executor.submit(correct)
+        release_status = release_future.result()
+        correction_status = correction_future.result()
+
+    assert (release_status, correction_status) in {
+        (200, 409),
+        (400, 200)
+    }
+    with app.app_context():
+        persisted = db.session.get(Result, result_id)
+        audit_events = AuditLog.query.filter_by(
+            entity_type="Result",
+            entity_id=result_id
+        ).all()
+        if correction_status == 200:
+            assert persisted.status == "PENDING_REVIEW"
+            assert persisted.result_value == "6"
+            assert persisted.correction_reason == "Concurrent correction check"
+            assert any(audit.action == "CORRECTION" for audit in audit_events)
+            assert not any(
+                audit.action == "STATUS_CHANGE"
+                and (audit.new_values or {}).get("status") == "RELEASED"
+                for audit in audit_events
+            )
+        else:
+            assert persisted.status == "RELEASED"
+            assert persisted.result_value == "5"
+            assert persisted.released_by is not None
+            assert not any(audit.action == "CORRECTION" for audit in audit_events)
+
+
+def test_clinical_order_report_is_released_and_tenant_scoped():
+    client = app.test_client()
+    with app.app_context():
+        fixture = create_interpretation_fixture()
+        suffix = uuid.uuid4().hex
+        patient = Patient(
+            first_name="Report",
+            last_name="Patient",
+            date_of_birth=datetime.strptime("1990-01-01", "%Y-%m-%d").date(),
+            medical_record_number=f"MRN-REPORT-{suffix}",
+            laboratory_id=fixture["laboratory_id"]
+        )
+        db.session.add(patient)
+        db.session.flush()
+        order = Order(
+            order_number=f"ORD-REPORT-{suffix}",
+            patient_id=patient.id,
+            status="PENDING"
+        )
+        db.session.add(order)
+        db.session.flush()
+        sample = Sample(
+            sample_number=f"SMP-ORDER-{suffix}",
+            order_id=order.id,
+            sample_type="Water",
+            status="RECEIVED"
+        )
+        db.session.add(sample)
+        db.session.flush()
+        test = Test(
+            test_code=f"ORDER-{suffix[:10]}",
+            test_name="Order analysis",
+            sample_id=sample.id,
+            catalog_id=fixture["catalog_id"],
+            status="ORDERED"
+        )
+        db.session.add(test)
+        db.session.commit()
+        order_id = order.id
+        test_id = test.id
+
+    created = client.post(
+        "/results",
+        headers=fixture["headers"]["technician"],
+        json={"test_id": test_id, "result_value": 5}
+    )
+    assert created.status_code == 201
+    result_id = created.get_json()["id"]
+    assert client.post(
+        f"/results/{result_id}/submit",
+        headers=fixture["headers"]["technician"]
+    ).status_code == 200
+    assert client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "APPROVED"}
+    ).status_code == 200
+    assert client.patch(
+        f"/results/{result_id}/status",
+        headers=fixture["headers"]["reviewer"],
+        json={"status": "RELEASED"}
+    ).status_code == 200
+    investigation = client.patch(
+        f"/orders/{order_id}/investigation",
+        headers=fixture["headers"]["technician"],
+        json={
+            "suspected_diseases": ["Condition A"],
+            "investigation_notes": "Clinical investigation notes",
+            "final_conclusion": "No significant finding"
+        }
+    )
+    assert investigation.status_code == 200
+    report = client.get(
+        f"/orders/{order_id}/report",
+        headers=fixture["headers"]["reviewer"]
+    )
+    assert report.status_code == 200
+    payload = report.get_json()
+    assert payload["order"]["patient_name"] == "Report Patient"
+    assert payload["order"]["final_conclusion"] == "No significant finding"
+    assert payload["samples"][0]["tests"][0]["method"] == "Spectrometry"
+
+    with app.app_context():
+        foreign = create_interpretation_fixture()
+    forbidden = client.get(
+        f"/orders/{order_id}/report",
+        headers=foreign["headers"]["reviewer"]
+    )
+    assert forbidden.status_code == 404
+    foreign_investigation = client.patch(
+        f"/orders/{order_id}/investigation",
+        headers=foreign["headers"]["technician"],
+        json={"investigation_notes": "cross-tenant"}
+    )
+    assert foreign_investigation.status_code == 404
 
 
 

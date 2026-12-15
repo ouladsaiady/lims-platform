@@ -661,8 +661,7 @@
               "status": {
                 "type": "string",
                 "enum": [
-                  "PRELIMINARY",
-                  "FINAL"
+                  "PRELIMINARY"
                 ],
                 "example": "PRELIMINARY"
               }
@@ -711,7 +710,7 @@
 "/results/{id}/status": {
   "patch": {
     "summary": "Update result status",
-    "description": "Moves a result through the workflow: PRELIMINARY → FINAL.",
+    "description": "Moves a result through PENDING_REVIEW, APPROVED or REJECTED, and RELEASED. RELEASED requires prior approval and passing current QC. FINAL is not a valid direct transition.",
     "parameters": [
       {
         "name": "id",
@@ -735,9 +734,16 @@
               "status": {
                 "type": "string",
                 "enum": [
-                  "FINAL"
+                  "PENDING_REVIEW",
+                  "APPROVED",
+                  "REJECTED",
+                  "RELEASED"
                 ],
-                "example": "FINAL"
+                "example": "RELEASED"
+              },
+              "reason": {
+                "type": "string",
+                "description": "Required when rejecting a result."
               }
             }
           }
@@ -751,8 +757,96 @@
       "400": {
         "description": "Invalid workflow transition"
       },
+      "403": {
+        "description": "The user is not authorized for this transition"
+      },
+      "409": {
+        "description": "The result changed or required QC is incomplete, failed, or stale"
+      },
       "404": {
         "description": "Result not found"
+      }
+    }
+  }
+},
+"/results/{id}/submit": {
+  "post": {
+    "summary": "Submit a result for review",
+    "description": "Submits a preliminary, draft, or rejected result to pending review.",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        }
+      }
+    ],
+    "responses": {
+      "200": {
+        "description": "Result submitted for review"
+      },
+      "403": {
+        "description": "Only laboratory staff may submit results"
+      },
+      "404": {
+        "description": "Result not found"
+      },
+      "409": {
+        "description": "The result is not in a submittable state"
+      }
+    }
+  }
+},
+"/results/{id}/legacy-review": {
+  "post": {
+    "summary": "Submit a legacy FINAL result for re-review",
+    "description": "Requires an administrator or reviewer and a reason. The result returns to PENDING_REVIEW; normal approval and QC-gated release are still required.",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        }
+      }
+    ],
+    "requestBody": {
+      "required": true,
+      "content": {
+        "application/json": {
+          "schema": {
+            "type": "object",
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "200": {
+        "description": "Legacy result submitted for review and audit history recorded"
+      },
+      "400": {
+        "description": "A re-review reason is required"
+      },
+      "403": {
+        "description": "Only laboratory reviewers or administrators may re-review legacy results"
+      },
+      "404": {
+        "description": "Result not found"
+      },
+      "409": {
+        "description": "Only legacy FINAL results can be resubmitted"
       }
     }
   }

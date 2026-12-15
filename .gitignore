@@ -24,3 +24,12 @@ instance/
 frontend/node_modules/
 frontend/dist/
 *.db
+# Additional local configuration and generated-artifact safeguards
+*.env
+*.dump
+*.backup
+backup/
+backups/
+build/
+dist/
+node_modules/

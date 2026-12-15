@@ -271,7 +271,7 @@ function App() {
 
   {/* Audit History — Laboratory Administrators Only */}
   {activePage === 'Audit History' && userRole === 'admin' && (
-    <AuditHistory token={accessToken} />
+    <AuditHistory token={accessToken} userRole={userRole} />
   )}
 
   {activePage === 'Catalogs' && userRole === 'admin' && (

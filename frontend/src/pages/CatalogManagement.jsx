@@ -12,11 +12,15 @@ const emptyCatalog = {
   test_code: '',
   test_name: '',
   category: '',
+  method: '',
   result_type: 'qualitative',
   unit: '',
   qualitative_values: '',
+  qualitative_interpretations: '',
   reference_min: '',
   reference_max: '',
+  critical_min: '',
+  critical_max: '',
 }
 
 function CatalogManagement({ token }) {
@@ -87,11 +91,17 @@ function CatalogManagement({ token }) {
       test_code: entry.test_code,
       test_name: entry.test_name,
       category: entry.category || '',
+      method: entry.method || '',
       result_type: entry.result_type,
       unit: entry.unit || '',
       qualitative_values: (entry.qualitative_values || []).join('\n'),
+      qualitative_interpretations: Object.entries(
+        entry.qualitative_interpretations || {}
+      ).map(([value, interpretation]) => `${value}=${interpretation}`).join('\n'),
       reference_min: entry.reference_min ?? '',
       reference_max: entry.reference_max ?? '',
+      critical_min: entry.critical_min ?? '',
+      critical_max: entry.critical_max ?? '',
     })
     setError('')
     setSuccess('')
@@ -112,6 +122,7 @@ function CatalogManagement({ token }) {
       test_code: catalogForm.test_code.trim(),
       test_name: catalogForm.test_name.trim(),
       category: catalogForm.category.trim() || null,
+      method: catalogForm.method.trim() || null,
       result_type: catalogForm.result_type,
       unit: catalogForm.unit.trim() || null,
       qualitative_values:
@@ -120,6 +131,19 @@ function CatalogManagement({ token }) {
               .split(/[\n,]/)
               .map((value) => value.trim())
               .filter(Boolean)
+          : null,
+      qualitative_interpretations:
+        catalogForm.result_type === 'qualitative'
+          ? Object.fromEntries(
+              catalogForm.qualitative_interpretations
+                .split('\n')
+                .map((line) => line.split('='))
+                .filter(([value, interpretation]) => value?.trim() && interpretation?.trim())
+                .map(([value, interpretation]) => [
+                  value.trim(),
+                  interpretation.trim(),
+                ])
+            )
           : null,
       reference_min:
         catalogForm.result_type === 'quantitative' &&
@@ -130,6 +154,16 @@ function CatalogManagement({ token }) {
         catalogForm.result_type === 'quantitative' &&
         catalogForm.reference_max !== ''
           ? Number(catalogForm.reference_max)
+          : null,
+      critical_min:
+        catalogForm.result_type === 'quantitative' &&
+        catalogForm.critical_min !== ''
+          ? Number(catalogForm.critical_min)
+          : null,
+      critical_max:
+        catalogForm.result_type === 'quantitative' &&
+        catalogForm.critical_max !== ''
+          ? Number(catalogForm.critical_max)
           : null,
     }
 
@@ -274,6 +308,17 @@ function CatalogManagement({ token }) {
             />
           </label>
           <label>
+            Testing method (optional)
+            <input
+              maxLength={150}
+              value={catalogForm.method}
+              onChange={(event) =>
+                setCatalogForm({ ...catalogForm, method: event.target.value })
+              }
+              placeholder="Used to apply QC requirements"
+            />
+          </label>
+          <label>
             Result type
             <select
               value={catalogForm.result_type}
@@ -301,21 +346,37 @@ function CatalogManagement({ token }) {
           </label>
 
           {catalogForm.result_type === 'qualitative' ? (
-            <label className="catalog-form-wide">
-              Allowed result values (one per line or comma-separated)
-              <textarea
-                required
-                rows={3}
-                value={catalogForm.qualitative_values}
-                onChange={(event) =>
-                  setCatalogForm({
-                    ...catalogForm,
-                    qualitative_values: event.target.value,
-                  })
-                }
-                placeholder="Configure values for this test"
-              />
-            </label>
+            <>
+              <label className="catalog-form-wide">
+                Allowed result values (one per line or comma-separated)
+                <textarea
+                  required
+                  rows={3}
+                  value={catalogForm.qualitative_values}
+                  onChange={(event) =>
+                    setCatalogForm({
+                      ...catalogForm,
+                      qualitative_values: event.target.value,
+                    })
+                  }
+                  placeholder="Configure values for this test"
+                />
+              </label>
+              <label className="catalog-form-wide">
+                Qualitative interpretations (one value=interpretation per line)
+                <textarea
+                  rows={3}
+                  value={catalogForm.qualitative_interpretations}
+                  onChange={(event) =>
+                    setCatalogForm({
+                      ...catalogForm,
+                      qualitative_interpretations: event.target.value,
+                    })
+                  }
+                  placeholder={'Positive=Positive\nNegative=Negative\nDetected=Detected'}
+                />
+              </label>
+            </>
           ) : (
             <>
               <label>
@@ -342,6 +403,34 @@ function CatalogManagement({ token }) {
                     setCatalogForm({
                       ...catalogForm,
                       reference_max: event.target.value,
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Critical minimum
+                <input
+                  type="number"
+                  step="any"
+                  value={catalogForm.critical_min}
+                  onChange={(event) =>
+                    setCatalogForm({
+                      ...catalogForm,
+                      critical_min: event.target.value,
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Critical maximum
+                <input
+                  type="number"
+                  step="any"
+                  value={catalogForm.critical_max}
+                  onChange={(event) =>
+                    setCatalogForm({
+                      ...catalogForm,
+                      critical_max: event.target.value,
                     })
                   }
                 />
@@ -394,12 +483,20 @@ function CatalogManagement({ token }) {
                     </td>
                     <td>{entry.category || '—'}</td>
                     <td>
-                      {entry.result_type === 'qualitative'
+                      <span>{entry.method || 'Method not specified'}</span>
+                      <span>{entry.result_type === 'qualitative'
                         ? (entry.qualitative_values || []).join(', ')
                         : [
                             entry.reference_min ?? '—',
                             entry.reference_max ?? '—',
                           ].join(' to ')}
+                      </span>
+                      {entry.result_type === 'quantitative' &&
+                        (entry.critical_min !== null || entry.critical_max !== null) && (
+                          <span>
+                            Critical: {entry.critical_min ?? '—'} to {entry.critical_max ?? '—'}
+                          </span>
+                        )}
                       {entry.unit ? ` ${entry.unit}` : ''}
                     </td>
                     <td>{entry.is_active ? 'Active' : 'Inactive'}</td>

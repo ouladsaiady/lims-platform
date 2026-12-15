@@ -1,6 +1,6 @@
 function Dashboard({ patients, orders, samples, results }) {
   const completedResults = results.filter(
-    (result) => result.status?.toUpperCase() === 'FINAL'
+    (result) => result.status?.toUpperCase() === 'RELEASED'
   ).length
   return (
     <>
@@ -21,7 +21,7 @@ function Dashboard({ patients, orders, samples, results }) {
         </div>
 
         <div className="stat-card">
-          <h3>FinalResults</h3>
+          <h3>Released Results</h3>
           <p>{completedResults}</p>
         </div>
       </div>

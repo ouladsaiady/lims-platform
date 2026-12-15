@@ -2,11 +2,11 @@
 
 A multi-laboratory Laboratory Information Management System (LIMS) built with Python, Flask, SQLAlchemy, and MySQL.
 
-LIMS Platform is an ongoing software development project designed to manage laboratory workflows, from patient registration and laboratory orders to sample tracking, testing, and result management.
+LIMS Platform supports multi-laboratory workflows from patient orders or diagnostic registrations through samples, testing, review, quality control, and reporting.
 
 The project currently provides a REST API backend with JWT authentication, multi-laboratory support, database migrations, automated testing, and API documentation.
 
-**Project status:** Backend development in progress. React frontend and deployment are planned.
+**Project status:** Flask API and React frontend are under active development.
 
 ## Laboratory Workflow
 
@@ -14,6 +14,7 @@ The application models the following workflow:
 
 ```text
 Patient → Order → Sample → Test → Result
+Registration → Sample → Test → Result
 ```
 
 ### Sample Status
@@ -28,10 +29,11 @@ RECEIVED → PROCESSING → TESTING → COMPLETED
 ORDERED → IN_PROGRESS → COMPLETED
 ```
 
-### Result Status
+### Result Review Status
 
 ```text
-PRELIMINARY → FINAL
+DRAFT/PRELIMINARY → PENDING_REVIEW → APPROVED → RELEASED
+                                      ↘ REJECTED → PENDING_REVIEW
 ```
 
 ## Features
@@ -48,6 +50,11 @@ PRELIMINARY → FINAL
 - Sample tracking
 - Laboratory test management
 - Test result management
+- Automatic quantitative and qualitative interpretations
+- Configurable critical thresholds and lab-level QC controls
+- Authorized result review, approval, correction, and release
+- Investigation notes and conclusions for orders and registrations
+- Release-gated clinical and registration reports
 - Workflow status validation
 - Input validation
 - Duplicate record protection
@@ -65,7 +72,7 @@ PRELIMINARY → FINAL
 
 ### Testing and Documentation
 - Automated testing using pytest
-- 50 passing backend tests locally
+- Automated backend tests using the isolated test database
 - Swagger / OpenAPI documentation
 - GitHub Actions CI workflow
 
@@ -92,7 +99,7 @@ PRELIMINARY → FINAL
 **Documentation**
 - Swagger / OpenAPI
 
-**Planned Frontend**
+**Frontend**
 - React
 - JavaScript
 - HTML / CSS
@@ -146,6 +153,19 @@ GET    /results
 POST   /results
 GET    /results/{id}
 PATCH  /results/{id}/status
+POST   /results/{id}/submit
+POST   /results/{id}/legacy-review
+PATCH  /results/{id}
+
+POST   /quality-control/configurations
+GET    /quality-control/configurations
+POST   /quality-control/records
+GET    /quality-control/records
+
+PATCH  /registrations/{id}/investigation
+PATCH  /orders/{id}/investigation
+GET    /registrations/{id}/report
+GET    /orders/{id}/report
 ```
 
 ### Relationship Endpoints
@@ -157,7 +177,7 @@ GET /samples/{id}/tests
 GET /orders/{id}/results
 ```
 
-**Note:** Authentication requirements may apply to protected endpoints.
+**Note:** Protected endpoints are laboratory-scoped. Reports are available only after all assigned tests are approved and released and required QC passes. QC passes expire after their configured validity period (24 hours by default, configurable up to 168 hours), and must be recorded after the test was assigned. Required QC policies cannot be disabled or made optional in place. Result corrections require a reason and return the result to review; released results are immutable. Legacy `FINAL` records remain locked unless an administrator or reviewer explicitly submits them for re-review with a reason; the normal approval and release checks then apply.
 
 ## Installation
 

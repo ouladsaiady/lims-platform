@@ -1,34 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { getAuditLogs, getLabEmployees } from '../services/api'
+import AuditEventDetails from './AuditEventDetails'
+import {
+  createEmployeeLookup,
+  formatAuditTimestamp,
+  getAuditActionLabel,
+  getAuditActivitySummary,
+  getAuditEntityLabel,
+  getAuditEventTitle,
+  resolveAuditActor,
+} from './auditFormatting'
 
 const pageSize = 25
 
-const actionLabels = {
-  CREATE: 'Created',
-  UPDATE: 'Updated',
-  DELETE: 'Deleted',
-  UPDATE_STATUS: 'Status changed',
-  STATUS_CHANGE: 'Status changed',
-}
-
-function formatAction(action) {
-  return actionLabels[action] || action.replace(/_/g, ' ')
-}
-
-function formatTimestamp(value) {
-  if (!value) return 'Time unavailable'
-
-  const timestamp = new Date(value)
-
-  if (Number.isNaN(timestamp.getTime())) return value
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(timestamp)
-}
-
-function AuditHistory({ token }) {
+function AuditHistory({ token, userRole }) {
   const [logs, setLogs] = useState([])
   const [page, setPage] = useState(1)
   const [actionFilter, setActionFilter] = useState('')
@@ -40,6 +25,10 @@ function AuditHistory({ token }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedLog, setSelectedLog] = useState(null)
+  const employeeLookup = useMemo(
+    () => createEmployeeLookup(employees),
+    [employees]
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -323,9 +312,15 @@ function AuditHistory({ token }) {
                             : ''
                         }
                       >
-                        <td className="audit-event-id">#{log.id}</td>
+                        <td className="audit-event-cell">
+                          <span className="audit-event-id">#{log.id}</span>
+                          <strong>{getAuditEventTitle(log)}</strong>
+                          <span className="audit-event-summary">
+                            {getAuditActivitySummary(log)}
+                          </span>
+                        </td>
                         <td className="audit-employee">
-                          {log.actor_username || 'Unknown'}
+                          {resolveAuditActor(log, employeeLookup)}
                         </td>
                         <td>
                           <span
@@ -333,12 +328,12 @@ function AuditHistory({ token }) {
                               log.action
                             ).toLowerCase().replace(/_/g, '-')}`}
                           >
-                            {formatAction(log.action)}
+                            {getAuditActionLabel(log.action)}
                           </span>
                         </td>
                         <td>
                           <span className="audit-record-type">
-                            {log.entity_type}
+                            {getAuditEntityLabel(log.entity_type)}
                           </span>
                           <span className="audit-record-id">
                             ID {log.entity_id}
@@ -346,7 +341,7 @@ function AuditHistory({ token }) {
                         </td>
                         <td>
                           <time dateTime={log.created_at || undefined}>
-                            {formatTimestamp(log.created_at)}
+                            {formatAuditTimestamp(log.created_at)}
                           </time>
                         </td>
                         <td>
@@ -413,34 +408,11 @@ function AuditHistory({ token }) {
           </div>
 
           {selectedLog ? (
-            <div className="audit-details-content">
-              <span
-                className={`audit-action-badge audit-action-${String(
-                  selectedLog.action
-                ).toLowerCase().replace(/_/g, '-')}`}
-              >
-                {formatAction(selectedLog.action)}
-              </span>
-              <dl className="audit-detail-metadata">
-                <div>
-                  <dt>Employee</dt>
-                  <dd>{selectedLog.actor_username || 'Unknown'}</dd>
-                </div>
-                <div>
-                  <dt>Record</dt>
-                  <dd>
-                    {selectedLog.entity_type} · ID {selectedLog.entity_id}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Recorded</dt>
-                  <dd>{formatTimestamp(selectedLog.created_at)}</dd>
-                </div>
-              </dl>
-
-              <ValueBlock title="Previous values" value={selectedLog.old_values} />
-              <ValueBlock title="New values" value={selectedLog.new_values} />
-            </div>
+            <AuditEventDetails
+              log={selectedLog}
+              employeeLookup={employeeLookup}
+              userRole={userRole}
+            />
           ) : (
             <div className="audit-details-empty">
               <span aria-hidden="true">↖</span>
@@ -450,24 +422,6 @@ function AuditHistory({ token }) {
         </aside>
       </div>
     </div>
-  )
-}
-
-function ValueBlock({ title, value }) {
-  const hasValue =
-    value !== null &&
-    value !== undefined &&
-    (typeof value !== 'object' || Object.keys(value).length > 0)
-
-  return (
-    <section className="audit-value-block">
-      <h4>{title}</h4>
-      {hasValue ? (
-        <pre>{JSON.stringify(value, null, 2)}</pre>
-      ) : (
-        <p className="audit-no-values">No values recorded</p>
-      )}
-    </section>
   )
 }
 

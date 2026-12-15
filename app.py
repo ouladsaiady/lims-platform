@@ -123,6 +123,10 @@ class Order(db.Model):
     order_number = db.Column(db.String(50), unique=True, nullable=False)
     patient_id = db.Column(db.Integer, db.ForeignKey("patient.id"), nullable=False)
     status = db.Column(db.String(50), nullable=False, default="PENDING")
+    suspected_diseases = db.Column(db.JSON, nullable=True)
+    investigation_notes = db.Column(db.Text, nullable=True)
+    preliminary_findings = db.Column(db.Text, nullable=True)
+    final_conclusion = db.Column(db.Text, nullable=True)
 
     patient = db.relationship("Patient", backref="orders")
 
@@ -236,11 +240,15 @@ class TestCatalog(db.Model):
     test_code = db.Column(db.String(50), nullable=False)
     test_name = db.Column(db.String(100), nullable=False)
     category = db.Column(db.String(100))
+    method = db.Column(db.String(150))
     result_type = db.Column(db.String(20), nullable=False)
     unit = db.Column(db.String(50))
     qualitative_values = db.Column(db.JSON)
+    qualitative_interpretations = db.Column(db.JSON)
     reference_min = db.Column(db.Float)
     reference_max = db.Column(db.Float)
+    critical_min = db.Column(db.Float)
+    critical_max = db.Column(db.Float)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(
         db.DateTime,
@@ -297,14 +305,152 @@ class Result(db.Model):
     unit = db.Column(db.String(50))
     reference_range = db.Column(db.String(100))
     status = db.Column(db.String(50), nullable=False, default="PRELIMINARY")
+    abnormal_flag = db.Column(db.String(20))
+    interpretation = db.Column(db.String(100))
+    is_critical = db.Column(db.Boolean, nullable=False, default=False)
+    reference_min_snapshot = db.Column(db.Float)
+    reference_max_snapshot = db.Column(db.Float)
+    critical_min_snapshot = db.Column(db.Float)
+    critical_max_snapshot = db.Column(db.Float)
+    method_snapshot = db.Column(db.String(150))
+    result_type_snapshot = db.Column(db.String(20))
+    qualitative_interpretations_snapshot = db.Column(db.JSON)
+    qualitative_values_snapshot = db.Column(db.JSON)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("users.id"))
+    reviewed_at = db.Column(db.DateTime(timezone=True))
+    released_by = db.Column(db.Integer, db.ForeignKey("users.id"))
+    released_at = db.Column(db.DateTime(timezone=True))
+    rejection_reason = db.Column(db.Text)
+    correction_reason = db.Column(db.Text)
 
     test = db.relationship("Test", backref="results")
+    reviewer = db.relationship("User", foreign_keys=[reviewed_by])
+    releaser = db.relationship("User", foreign_keys=[released_by])
 
     created_at = db.Column(
                db.DateTime,
                nullable=False,
                default=lambda: datetime.now(timezone.utc)
     ) 
+
+class QualityControlConfiguration(db.Model):
+    __tablename__ = "quality_control_configurations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    laboratory_id = db.Column(
+        db.Integer,
+        db.ForeignKey("laboratories.id"),
+        nullable=False,
+        index=True
+    )
+    catalog_id = db.Column(
+        db.Integer,
+        db.ForeignKey("test_catalogs.id"),
+        nullable=True
+    )
+    method = db.Column(db.String(150))
+    control_type = db.Column(db.String(30), nullable=False)
+    expected_value = db.Column(db.String(100), nullable=False)
+    tolerance = db.Column(db.Float)
+    validity_hours = db.Column(db.Integer, nullable=False, default=24)
+    version = db.Column(db.Integer, nullable=False, default=1)
+    is_required = db.Column(db.Boolean, nullable=False, default=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc)
+    )
+
+    catalog = db.relationship("TestCatalog")
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "catalog_id IS NOT NULL OR method IS NOT NULL",
+            name="ck_qc_configuration_target"
+        ),
+    )
+
+class QualityControlRecord(db.Model):
+    __tablename__ = "quality_control_records"
+
+    id = db.Column(db.Integer, primary_key=True)
+    laboratory_id = db.Column(
+        db.Integer,
+        db.ForeignKey("laboratories.id"),
+        nullable=False,
+        index=True
+    )
+    configuration_id = db.Column(
+        db.Integer,
+        db.ForeignKey("quality_control_configurations.id"),
+        nullable=False
+    )
+    test_id = db.Column(db.Integer, db.ForeignKey("test.id"), nullable=False)
+    expected_value_snapshot = db.Column(db.String(100), nullable=False)
+    tolerance_snapshot = db.Column(db.Float)
+    configuration_version_snapshot = db.Column(
+        db.Integer,
+        nullable=False,
+        default=1
+    )
+    observed_value = db.Column(db.String(100), nullable=False)
+    status = db.Column(db.String(10), nullable=False)
+    operator_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc)
+    )
+
+    configuration = db.relationship("QualityControlConfiguration")
+    test = db.relationship("Test")
+    operator = db.relationship("User")
+
+class InvestigationUpdate(db.Model):
+    __tablename__ = "investigation_updates"
+
+    id = db.Column(db.Integer, primary_key=True)
+    registration_id = db.Column(
+        db.Integer,
+        db.ForeignKey("registrations.id"),
+        nullable=True,
+        index=True
+    )
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("order.id"),
+        nullable=True,
+        index=True
+    )
+    laboratory_id = db.Column(
+        db.Integer,
+        db.ForeignKey("laboratories.id"),
+        nullable=False,
+        index=True
+    )
+    actor_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    suspected_diseases = db.Column(db.JSON)
+    investigation_notes = db.Column(db.Text)
+    preliminary_findings = db.Column(db.Text)
+    final_conclusion = db.Column(db.Text)
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc)
+    )
+
+    registration = db.relationship("Registration")
+    order = db.relationship("Order")
+    actor = db.relationship("User")
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "(registration_id IS NOT NULL AND order_id IS NULL) OR "
+            "(registration_id IS NULL AND order_id IS NOT NULL)",
+            name="ck_investigation_update_exactly_one_parent"
+        ),
+    )
 
 class AuditLog(db.Model):
     __tablename__ = "audit_logs"
@@ -489,6 +635,11 @@ class Registration(db.Model):
         db.JSON,
         nullable=True
     )
+
+    suspected_diseases = db.Column(db.JSON, nullable=True)
+    investigation_notes = db.Column(db.Text, nullable=True)
+    preliminary_findings = db.Column(db.Text, nullable=True)
+    final_conclusion = db.Column(db.Text, nullable=True)
 
     created_at = db.Column(
         db.DateTime,
@@ -916,8 +1067,11 @@ def test_for_laboratory(test_id, laboratory_id):
 
     return test
 
-def result_for_laboratory(result_id, laboratory_id):
-    result = db.session.get(Result, result_id)
+def result_for_laboratory(result_id, laboratory_id, lock=False):
+    query = Result.query.filter_by(id=result_id)
+    if lock:
+        query = query.with_for_update()
+    result = query.first()
 
     if not result or not test_for_laboratory(
         result.test_id,
@@ -933,11 +1087,15 @@ def serialize_test_catalog(catalog):
         "test_code": catalog.test_code,
         "test_name": catalog.test_name,
         "category": catalog.category,
+        "method": catalog.method,
         "result_type": catalog.result_type,
         "unit": catalog.unit,
         "qualitative_values": catalog.qualitative_values,
+        "qualitative_interpretations": catalog.qualitative_interpretations,
         "reference_min": catalog.reference_min,
         "reference_max": catalog.reference_max,
+        "critical_min": catalog.critical_min,
+        "critical_max": catalog.critical_max,
         "is_active": catalog.is_active
     }
 
@@ -956,11 +1114,15 @@ def validate_test_catalog_payload(data, existing=None):
         "test_code",
         "test_name",
         "category",
+        "method",
         "result_type",
         "unit",
         "qualitative_values",
+        "qualitative_interpretations",
         "reference_min",
         "reference_max",
+        "critical_min",
+        "critical_max",
         "is_active"
     }
     unknown_fields = set(data) - allowed_fields
@@ -974,6 +1136,7 @@ def validate_test_catalog_payload(data, existing=None):
         ("test_code", 50),
         ("test_name", 100),
         ("category", 100),
+        ("method", 150),
         ("unit", 50)
     ):
         value = data.get(
@@ -1057,10 +1220,47 @@ def validate_test_catalog_payload(data, existing=None):
         values["qualitative_values"] = normalized_choices
         values["reference_min"] = None
         values["reference_max"] = None
+        values["critical_min"] = None
+        values["critical_max"] = None
+
+        interpretations = data.get(
+            "qualitative_interpretations",
+            existing.qualitative_interpretations if existing else {}
+        )
+        if not isinstance(interpretations, dict):
+            return None, "qualitative_interpretations must be an object"
+        normalized_interpretations = {}
+        allowed_interpretations = {
+            "positive", "negative", "detected", "not detected",
+            "inconclusive"
+        }
+        choice_lookup = {choice.casefold(): choice for choice in normalized_choices}
+        for choice, interpretation in interpretations.items():
+            if (
+                not isinstance(choice, str)
+                or choice.casefold() not in choice_lookup
+                or not isinstance(interpretation, str)
+                or interpretation.strip().casefold() not in allowed_interpretations
+            ):
+                return None, (
+                    "qualitative_interpretations must map allowed values "
+                    "to Positive, Negative, Detected, Not Detected, "
+                    "or Inconclusive"
+                )
+            normalized_interpretations[choice_lookup[choice.casefold()]] = (
+                interpretation.strip()
+            )
+        values["qualitative_interpretations"] = normalized_interpretations
     else:
         values["qualitative_values"] = None
+        values["qualitative_interpretations"] = None
 
-        for field in ("reference_min", "reference_max"):
+        for field in (
+            "reference_min",
+            "reference_max",
+            "critical_min",
+            "critical_max"
+        ):
             value = data.get(
                 field,
                 getattr(existing, field, None) if existing else None
@@ -1081,6 +1281,15 @@ def validate_test_catalog_payload(data, existing=None):
         if lower is not None and upper is not None and lower > upper:
             return None, "reference_min cannot exceed reference_max"
 
+        critical_lower = values["critical_min"]
+        critical_upper = values["critical_max"]
+        if (
+            critical_lower is not None
+            and critical_upper is not None
+            and critical_lower > critical_upper
+        ):
+            return None, "critical_min cannot exceed critical_max"
+
     return values, None
 
 def format_catalog_reference_range(catalog):
@@ -1090,6 +1299,181 @@ def format_catalog_reference_range(catalog):
     lower = "" if catalog.reference_min is None else str(catalog.reference_min)
     upper = "" if catalog.reference_max is None else str(catalog.reference_max)
     return f"{lower} - {upper}"
+
+def interpret_result(catalog, result_value):
+    settings = {
+        "reference_min_snapshot": catalog.reference_min if catalog else None,
+        "reference_max_snapshot": catalog.reference_max if catalog else None,
+        "critical_min_snapshot": catalog.critical_min if catalog else None,
+        "critical_max_snapshot": catalog.critical_max if catalog else None,
+        "method_snapshot": catalog.method if catalog else None,
+        "result_type_snapshot": catalog.result_type if catalog else None,
+        "qualitative_interpretations_snapshot": (
+            catalog.qualitative_interpretations if catalog else None
+        ),
+        "qualitative_values_snapshot": (
+            catalog.qualitative_values if catalog else None
+        ),
+    }
+    return interpret_result_from_snapshot(result_value, settings)
+
+def interpret_result_from_snapshot(result_value, settings):
+    snapshot = {
+        **settings,
+        "abnormal_flag": None,
+        "interpretation": None,
+        "is_critical": False,
+    }
+
+    if not settings.get("result_type_snapshot"):
+        return snapshot
+
+    if settings["result_type_snapshot"] == "quantitative":
+        numeric_value = float(result_value)
+        lower = settings.get("reference_min_snapshot")
+        upper = settings.get("reference_max_snapshot")
+        if lower is not None and numeric_value < lower:
+            snapshot["abnormal_flag"] = "LOW"
+            snapshot["interpretation"] = "LOW"
+        elif upper is not None and numeric_value > upper:
+            snapshot["abnormal_flag"] = "HIGH"
+            snapshot["interpretation"] = "HIGH"
+        elif lower is not None or upper is not None:
+            snapshot["abnormal_flag"] = "NORMAL"
+            snapshot["interpretation"] = "NORMAL"
+
+        snapshot["is_critical"] = (
+            (settings.get("critical_min_snapshot") is not None
+             and numeric_value < settings["critical_min_snapshot"])
+            or (settings.get("critical_max_snapshot") is not None
+                and numeric_value > settings["critical_max_snapshot"])
+        )
+        return snapshot
+
+    configured = {
+        key.casefold(): value
+        for key, value in (
+            settings.get("qualitative_interpretations_snapshot") or {}
+        ).items()
+    }
+    interpretation = configured.get(result_value.casefold())
+    if interpretation is None:
+        defaults = {
+            "positive": "Positive",
+            "negative": "Negative",
+            "detected": "Detected",
+            "not detected": "Not Detected",
+            "inconclusive": "Inconclusive",
+        }
+        interpretation = defaults.get(result_value.casefold())
+    snapshot["interpretation"] = interpretation
+    if interpretation:
+        if interpretation.casefold() in {"positive", "detected"}:
+            snapshot["abnormal_flag"] = "ABNORMAL"
+        elif interpretation.casefold() in {"negative", "not detected"}:
+            snapshot["abnormal_flag"] = "NORMAL"
+        else:
+            snapshot["abnormal_flag"] = "INCONCLUSIVE"
+    return snapshot
+
+def required_qc_for_test(test, laboratory_id):
+    query = QualityControlConfiguration.query.filter_by(
+        laboratory_id=laboratory_id,
+        is_active=True,
+        is_required=True
+    ).order_by(QualityControlConfiguration.id).with_for_update()
+    matching = []
+    for configuration in query.all():
+        if (
+            configuration.catalog_id is not None
+            and configuration.catalog_id == test.catalog_id
+        ) or (
+            configuration.method
+            and test.catalog
+            and configuration.method.casefold()
+            == (test.catalog.method or "").casefold()
+        ):
+            matching.append(configuration)
+    return matching
+
+def qc_release_check(test, laboratory_id):
+    db.session.query(Laboratory.id).filter_by(
+        id=laboratory_id
+    ).with_for_update().first()
+    missing = []
+    now = datetime.now(timezone.utc)
+
+    def as_utc(value):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    for configuration in required_qc_for_test(test, laboratory_id):
+        record = QualityControlRecord.query.filter_by(
+            configuration_id=configuration.id,
+            test_id=test.id,
+            laboratory_id=laboratory_id
+        ).order_by(
+            QualityControlRecord.created_at.desc(),
+            QualityControlRecord.id.desc()
+        ).first()
+        stale = False
+        if record:
+            recorded_at = as_utc(record.created_at)
+            test_created_at = as_utc(test.created_at)
+            stale = (
+                recorded_at < now - timedelta(hours=configuration.validity_hours)
+                or recorded_at < test_created_at
+            )
+        if (
+            not record
+            or record.status != "PASS"
+            or record.configuration_version_snapshot != configuration.version
+            or stale
+        ):
+            missing.append({
+                "configuration_id": configuration.id,
+                "control_type": configuration.control_type,
+                "status": (
+                    "STALE"
+                    if record and stale
+                    else record.status if record else "INCOMPLETE"
+                )
+            })
+    return missing
+
+def serialize_result(result):
+    sample = result.test.sample
+    return {
+        "id": result.id,
+        "result_value": result.result_value,
+        "unit": result.unit,
+        "reference_range": result.reference_range,
+        "reference_min": result.reference_min_snapshot,
+        "reference_max": result.reference_max_snapshot,
+        "abnormal_flag": result.abnormal_flag,
+        "interpretation": result.interpretation,
+        "is_critical": result.is_critical,
+        "method": result.method_snapshot,
+        "status": result.status,
+        "test_id": result.test_id,
+        "test_code": result.test.test_code,
+        "test_name": result.test.test_name,
+        "catalog_id": result.test.catalog_id,
+        "sample_id": sample.id,
+        "sample_number": sample.sample_number,
+        "reviewed_by": result.reviewed_by,
+        "reviewed_at": result.reviewed_at.isoformat()
+            if result.reviewed_at else None,
+        "reviewer_name": result.reviewer.username if result.reviewer else None,
+        "released_by": result.released_by,
+        "released_at": result.released_at.isoformat()
+            if result.released_at else None,
+        "releaser_name": result.releaser.username if result.releaser else None,
+        "rejection_reason": result.rejection_reason,
+        **sample_parent_details(sample),
+        "created_at": result.created_at.isoformat()
+    }
 
 def sample_parent_details(sample):
     if sample.registration_id:
@@ -1102,6 +1486,7 @@ def sample_parent_details(sample):
                 if registration else None
             ),
             "registration_id": registration.id if registration else None,
+            "order_id": None,
             "registration_type": (
                 registration.registration_type
                 if registration else None
@@ -1124,6 +1509,7 @@ def sample_parent_details(sample):
         return {
             "registration_number": None,
             "registration_id": None,
+            "order_id": sample.order.id,
             "registration_type": None,
             "order_number": sample.order.order_number,
             "patient_name": (
@@ -1142,6 +1528,7 @@ def sample_parent_details(sample):
     return {
         "registration_number": None,
         "registration_id": None,
+        "order_id": None,
         "registration_type": None,
         "order_number": None,
         "patient_name": None,
@@ -1706,6 +2093,10 @@ def get_orders():
             "patient_id": order.patient_id,
             "patient_name": f"{order.patient.first_name} {order.patient.last_name}",
             "status": order.status,
+            "suspected_diseases": order.suspected_diseases or [],
+            "investigation_notes": order.investigation_notes,
+            "preliminary_findings": order.preliminary_findings,
+            "final_conclusion": order.final_conclusion,
             "created_at": order.created_at.isoformat()
         })
 
@@ -1745,7 +2136,11 @@ def get_order(id):
         "order_number": order.order_number,
         "patient_id": order.patient_id,
         "patient_name": f"{order.patient.first_name} {order.patient.last_name}",
-        "status": order.status
+        "status": order.status,
+        "suspected_diseases": order.suspected_diseases or [],
+        "investigation_notes": order.investigation_notes,
+        "preliminary_findings": order.preliminary_findings,
+        "final_conclusion": order.final_conclusion
     }), 200
 
 @app.route("/patients/<int:id>/orders", methods=["GET"])
@@ -3498,8 +3893,10 @@ def create_result():
         if configured_range is not None:
             normalized_optional_values["reference_range"] = configured_range
 
+    interpretation_snapshot = interpret_result(catalog, result_value)
+
     # Validate result status
-    allowed_result_statuses = ["PRELIMINARY"]
+    allowed_result_statuses = ["DRAFT", "PRELIMINARY"]
 
     raw_status = data.get("status", "PRELIMINARY")
 
@@ -3524,7 +3921,8 @@ def create_result():
         result_value=result_value,
         unit=normalized_optional_values["unit"],
         reference_range=normalized_optional_values["reference_range"],
-        status=result_status
+        status=result_status,
+        **interpretation_snapshot
     )
 
     try:
@@ -3543,6 +3941,12 @@ def create_result():
                 "result_value": result.result_value,
                 "unit": result.unit,
                 "reference_range": result.reference_range,
+                "abnormal_flag": result.abnormal_flag,
+                "interpretation": result.interpretation,
+                "is_critical": result.is_critical,
+                "method": result.method_snapshot,
+                "reference_min": result.reference_min_snapshot,
+                "reference_max": result.reference_max_snapshot,
                 "status": result.status
             }
         )
@@ -3557,15 +3961,9 @@ def create_result():
             "error": "Failed to create result"
         }), 500
 
-    return jsonify({
-        "id": result.id,
-        "test_id": result.test_id,
-        "catalog_id": test.catalog_id,
-        "result_value": result.result_value,
-        "unit": result.unit,
-        "reference_range": result.reference_range,
-        "status": result.status
-    }), 201
+    response_data = serialize_result(result)
+    response_data["catalog_id"] = test.catalog_id
+    return jsonify(response_data), 201
 
 @app.route("/results", methods=["GET"])
 @roles_required("admin", "technician", "reviewer", "readonly")
@@ -3594,21 +3992,7 @@ def get_results():
     result_list = []
 
     for result in results:
-        sample = result.test.sample
-        result_list.append({
-            "id": result.id,
-            "result_value": result.result_value,
-            "unit": result.unit,
-            "reference_range": result.reference_range,
-            "status": result.status,
-            "test_id": result.test_id,
-            "test_code": result.test.test_code,
-            "test_name": result.test.test_name,
-            "sample_id": sample.id,
-            "sample_number": sample.sample_number,
-            **sample_parent_details(sample),
-            "created_at": result.created_at.isoformat()
-        })
+        result_list.append(serialize_result(result))
 
     return jsonify(result_list), 200
 
@@ -3635,21 +4019,7 @@ def get_result(id):
             "error": "Result not found"
         }), 404
 
-    sample = result.test.sample
-
-    return jsonify({
-        "id": result.id,
-        "result_value": result.result_value,
-        "unit": result.unit,
-        "reference_range": result.reference_range,
-        "status": result.status,
-        "test_id": result.test_id,
-        "test_code": result.test.test_code,
-        "test_name": result.test.test_name,
-        "sample_id": sample.id,
-        "sample_number": sample.sample_number,
-        **sample_parent_details(sample)
-    }), 200
+    return jsonify(serialize_result(result)), 200
 
 @app.route("/results/<int:id>/status", methods=["PATCH"])
 @roles_required("admin", "reviewer")
@@ -3666,7 +4036,8 @@ def update_result_status(id):
 
     result = result_for_laboratory(
         id,
-        current_user.laboratory_id
+        current_user.laboratory_id,
+        lock=True
     )
 
     if not result:
@@ -3687,25 +4058,65 @@ def update_result_status(id):
             "error": "Invalid result status"
         }), 400
 
-    current_status = result.status
+    current_status = result.status.upper()
     new_status = data["status"].upper()
+    reason = data.get("reason")
+    if reason is not None and (
+        not isinstance(reason, str) or len(reason.strip()) > 2000
+    ):
+        return jsonify({"error": "reason must be text up to 2000 characters"}), 400
+    reason = reason.strip() if isinstance(reason, str) else None
 
-    # Prevent changes to finalized results
-    if current_status == "FINAL":
+    if current_status in {"RELEASED", "FINAL"}:
+        return jsonify({"error": "Released results cannot be modified"}), 409
+
+    if new_status == "PENDING_REVIEW":
+        if current_status not in {"DRAFT", "PRELIMINARY", "REJECTED"}:
+            return jsonify({"error": "Invalid workflow transition"}), 400
+        if current_user.role not in {"admin", "technician"}:
+            return jsonify({"error": "Only laboratory staff can submit results for review"}), 403
+    elif new_status in {"APPROVED", "REJECTED"}:
+        if current_status != "PENDING_REVIEW":
+            return jsonify({"error": "Only results pending review can be approved or rejected"}), 400
+        if current_user.role not in {"admin", "reviewer"}:
+            return jsonify({"error": "Only reviewers or administrators can review results"}), 403
+        if new_status == "REJECTED" and not reason:
+            return jsonify({"error": "A reason is required to reject a result"}), 400
+    elif new_status == "RELEASED":
+        if current_user.role not in {"admin", "reviewer"}:
+            return jsonify({"error": "Only reviewers or administrators can release results"}), 403
+        if current_status != "APPROVED":
+            return jsonify({"error": "Only approved results can be released"}), 400
+        qc_issues = qc_release_check(result.test, current_user.laboratory_id)
+        if qc_issues:
+            return jsonify({
+                "error": "Required quality control is incomplete or failed",
+                "quality_control": qc_issues
+            }), 409
+    else:
         return jsonify({
-            "error": "Result is already final"
+            "error": "Invalid result status",
+            "allowed_statuses": [
+                "PENDING_REVIEW", "APPROVED", "REJECTED", "RELEASED"
+            ]
         }), 400
 
-    # Enforce PRELIMINARY -> FINAL workflow
-    if current_status != "PRELIMINARY" or new_status != "FINAL":
-        return jsonify({
-            "error": "Invalid workflow transition",
-            "current_status": current_status,
-            "expected_status": "FINAL"
-        }), 400
-
-    # Update result status
+    previous_values = {
+        "status": result.status,
+        "rejection_reason": result.rejection_reason
+    }
     result.status = new_status
+    if new_status == "APPROVED":
+        result.reviewed_by = current_user.id
+        result.reviewed_at = datetime.now(timezone.utc)
+        result.rejection_reason = None
+    elif new_status == "REJECTED":
+        result.rejection_reason = reason
+    elif new_status == "RELEASED":
+        result.released_by = current_user.id
+        result.released_at = datetime.now(timezone.utc)
+    elif new_status == "PENDING_REVIEW":
+        result.rejection_reason = None
 
     # Save the status change and audit event together
     try:
@@ -3714,11 +4125,12 @@ def update_result_status(id):
             entity_type="Result",
             entity_id=result.id,
             actor_id=str(current_user.id),
-            old_values={
-                "status": current_status
-            },
+            old_values=previous_values,
             new_values={
-                "status": new_status
+                "status": new_status,
+                "reason": reason,
+                "reviewed_by": result.reviewed_by,
+                "released_by": result.released_by
             }
         )
 
@@ -3726,7 +4138,7 @@ def update_result_status(id):
 
     except Exception:
         db.session.rollback()
-        app.logger.exception("Failed to finalize result")
+        app.logger.exception("Failed to update result status")
 
         return jsonify({
             "error": "Failed to update result status"
@@ -3736,7 +4148,829 @@ def update_result_status(id):
         "id": result.id,
         "test_id": result.test_id,
         "previous_status": current_status,
+        "status": result.status,
+        "reviewed_by": result.reviewed_by,
+        "reviewed_at": result.reviewed_at.isoformat()
+            if result.reviewed_at else None,
+        "released_by": result.released_by,
+        "released_at": result.released_at.isoformat()
+            if result.released_at else None
+    }), 200
+
+@app.route("/results/<int:id>/submit", methods=["POST"])
+@roles_required("admin", "technician")
+def submit_result_for_review(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    result = result_for_laboratory(
+        id,
+        current_user.laboratory_id,
+        lock=True
+    )
+    if not result:
+        return jsonify({"error": "Result not found"}), 404
+    if result.status not in {"DRAFT", "PRELIMINARY", "REJECTED"}:
+        return jsonify({"error": "Result cannot be submitted from its current status"}), 409
+    old_status = result.status
+    result.status = "PENDING_REVIEW"
+    result.rejection_reason = None
+    try:
+        record_audit(
+            action="STATUS_CHANGE",
+            entity_type="Result",
+            entity_id=result.id,
+            actor_id=current_user.id,
+            old_values={"status": old_status},
+            new_values={"status": result.status}
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Result submission for review failed")
+        return jsonify({"error": "Unable to submit result for review"}), 500
+    return jsonify({
+        "id": result.id,
+        "test_id": result.test_id,
+        "previous_status": old_status,
         "status": result.status
+    }), 200
+
+@app.route("/results/<int:id>/legacy-review", methods=["POST"])
+@roles_required("admin", "reviewer")
+def submit_legacy_final_for_review(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    if not current_user or current_user.laboratory_id is None:
+        return jsonify({"error": "User is not assigned to a laboratory"}), 403
+
+    result = result_for_laboratory(
+        id,
+        current_user.laboratory_id,
+        lock=True
+    )
+    if not result:
+        return jsonify({"error": "Result not found"}), 404
+    if result.status.upper() != "FINAL":
+        return jsonify({"error": "Only legacy FINAL results can be resubmitted for review"}), 409
+
+    data = request.get_json(silent=True)
+    reason = data.get("reason") if isinstance(data, dict) else None
+    if not isinstance(reason, str) or not reason.strip():
+        return jsonify({"error": "A reason is required to re-review a legacy FINAL result"}), 400
+    reason = reason.strip()
+    if len(reason) > 2000:
+        return jsonify({"error": "reason cannot exceed 2000 characters"}), 400
+
+    previous_values = {
+        "status": result.status,
+        "result_value": result.result_value,
+        "reviewed_by": result.reviewed_by,
+        "reviewed_at": result.reviewed_at.isoformat()
+            if result.reviewed_at else None,
+        "released_by": result.released_by,
+        "released_at": result.released_at.isoformat()
+            if result.released_at else None
+    }
+    result.status = "PENDING_REVIEW"
+    result.reviewed_by = None
+    result.reviewed_at = None
+    result.released_by = None
+    result.released_at = None
+    result.rejection_reason = None
+    try:
+        record_audit(
+            action="LEGACY_REVIEW",
+            entity_type="Result",
+            entity_id=result.id,
+            actor_id=str(current_user.id),
+            old_values=previous_values,
+            new_values={
+                "status": result.status,
+                "reason": reason
+            }
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Legacy result review submission failed")
+        return jsonify({"error": "Unable to submit legacy result for review"}), 500
+
+    return jsonify(serialize_result(result)), 200
+
+@app.route("/results/<int:id>", methods=["PATCH"])
+@roles_required("admin", "reviewer")
+def correct_result(id):
+    user_id = get_jwt_identity()
+    current_user = db.session.get(User, int(user_id))
+    result = result_for_laboratory(
+        id,
+        current_user.laboratory_id,
+        lock=True
+    )
+
+    if not result:
+        return jsonify({"error": "Result not found"}), 404
+    if result.status in {"RELEASED", "FINAL"}:
+        return jsonify({"error": "Released results cannot be modified"}), 409
+    if result.status != "APPROVED":
+        return jsonify({"error": "Only approved results can be corrected"}), 409
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    reason = data.get("reason")
+    value = data.get("result_value")
+    if not isinstance(reason, str) or not reason.strip():
+        return jsonify({"error": "A correction reason is required"}), 400
+    if len(reason.strip()) > 2000:
+        return jsonify({"error": "reason cannot exceed 2000 characters"}), 400
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return jsonify({"error": "result_value must be text or a finite number"}), 400
+    value = str(value).strip()
+    if not value or len(value) > 100:
+        return jsonify({"error": "result_value must be between 1 and 100 characters"}), 400
+
+    if result.result_type_snapshot == "quantitative":
+        try:
+            numeric_value = float(value)
+        except ValueError:
+            return jsonify({"error": "result_value must be numeric"}), 400
+        if not math.isfinite(numeric_value):
+            return jsonify({"error": "result_value must be finite"}), 400
+    elif result.result_type_snapshot == "qualitative":
+        configured_values = {
+            entry.casefold()
+            for entry in (result.qualitative_values_snapshot or [])
+        }
+        if configured_values and value.casefold() not in configured_values:
+            return jsonify({"error": "result_value is not an allowed catalog value"}), 400
+
+    before = {
+        "result_value": result.result_value,
+        "status": result.status,
+        "abnormal_flag": result.abnormal_flag,
+        "interpretation": result.interpretation,
+        "is_critical": result.is_critical
+    }
+    snapshot = {
+        "reference_min_snapshot": result.reference_min_snapshot,
+        "reference_max_snapshot": result.reference_max_snapshot,
+        "critical_min_snapshot": result.critical_min_snapshot,
+        "critical_max_snapshot": result.critical_max_snapshot,
+        "method_snapshot": result.method_snapshot,
+        "result_type_snapshot": result.result_type_snapshot,
+        "qualitative_interpretations_snapshot":
+            result.qualitative_interpretations_snapshot,
+        "qualitative_values_snapshot": result.qualitative_values_snapshot
+    }
+    updated_interpretation = interpret_result_from_snapshot(value, snapshot)
+    result.result_value = value
+    result.status = "PENDING_REVIEW"
+    result.reviewed_by = None
+    result.reviewed_at = None
+    result.correction_reason = reason.strip()
+    result.abnormal_flag = updated_interpretation["abnormal_flag"]
+    result.interpretation = updated_interpretation["interpretation"]
+    result.is_critical = updated_interpretation["is_critical"]
+    try:
+        record_audit(
+            action="CORRECTION",
+            entity_type="Result",
+            entity_id=result.id,
+            actor_id=user_id,
+            old_values=before,
+            new_values={
+                "result_value": result.result_value,
+                "status": result.status,
+                "abnormal_flag": result.abnormal_flag,
+                "interpretation": result.interpretation,
+                "is_critical": result.is_critical,
+                "reason": result.correction_reason
+            }
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Result correction failed")
+        return jsonify({"error": "Unable to correct result"}), 500
+    return jsonify(serialize_result(result)), 200
+
+def serialize_qc_configuration(configuration):
+    return {
+        "id": configuration.id,
+        "catalog_id": configuration.catalog_id,
+        "test_name": (
+            configuration.catalog.test_name if configuration.catalog else None
+        ),
+        "method": configuration.method,
+        "control_type": configuration.control_type,
+        "expected_value": configuration.expected_value,
+        "tolerance": configuration.tolerance,
+        "validity_hours": configuration.validity_hours,
+        "version": configuration.version,
+        "is_required": configuration.is_required,
+        "is_active": configuration.is_active
+    }
+
+def serialize_qc_record(record):
+    return {
+        "id": record.id,
+        "configuration_id": record.configuration_id,
+        "test_id": record.test_id,
+        "test_name": record.test.test_name,
+        "sample_number": record.test.sample.sample_number,
+        "control_type": record.configuration.control_type,
+        "expected_value": record.expected_value_snapshot,
+        "observed_value": record.observed_value,
+        "configuration_version": record.configuration_version_snapshot,
+        "status": record.status,
+        "operator_id": record.operator_id,
+        "operator_name": record.operator.username,
+        "created_at": record.created_at.isoformat()
+    }
+
+@app.route("/quality-control/configurations", methods=["GET"])
+@roles_required("admin", "technician", "reviewer", "readonly")
+def get_quality_control_configurations():
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    configurations = QualityControlConfiguration.query.filter_by(
+        laboratory_id=current_user.laboratory_id
+    ).order_by(QualityControlConfiguration.id).all()
+    return jsonify([
+        serialize_qc_configuration(configuration)
+        for configuration in configurations
+    ]), 200
+
+@app.route("/quality-control/configurations", methods=["POST"])
+@roles_required("admin")
+def create_quality_control_configuration():
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    allowed_fields = {
+        "catalog_id",
+        "method",
+        "control_type",
+        "expected_value",
+        "tolerance",
+        "validity_hours",
+        "is_required",
+        "is_active"
+    }
+    if set(data) - allowed_fields:
+        return jsonify({"error": "Unsupported quality control configuration field"}), 400
+
+    catalog_id = data.get("catalog_id")
+    method = data.get("method")
+    if catalog_id is not None and type(catalog_id) is not int:
+        return jsonify({"error": "catalog_id must be an integer"}), 400
+    if method is not None and (
+        not isinstance(method, str) or not method.strip() or len(method.strip()) > 150
+    ):
+        return jsonify({"error": "method must be text up to 150 characters"}), 400
+    if catalog_id is None and method is None:
+        return jsonify({"error": "catalog_id or method is required"}), 400
+    catalog = None
+    if catalog_id is not None:
+        catalog = TestCatalog.query.filter_by(
+            id=catalog_id,
+            laboratory_id=current_user.laboratory_id
+        ).first()
+        if not catalog:
+            return jsonify({"error": "Test catalog entry not found"}), 404
+
+    control_type = data.get("control_type")
+    allowed_control_types = {
+        "POSITIVE_CONTROL", "NEGATIVE_CONTROL", "BLANK", "REFERENCE_STANDARD"
+    }
+    if not isinstance(control_type, str) or control_type.strip().upper() not in allowed_control_types:
+        return jsonify({
+            "error": "control_type must be a positive control, negative control, blank, or reference standard"
+        }), 400
+    expected_value = data.get("expected_value")
+    if not isinstance(expected_value, (str, int, float)) or isinstance(expected_value, bool):
+        return jsonify({"error": "expected_value is required"}), 400
+    expected_value = str(expected_value).strip()
+    if not expected_value or len(expected_value) > 100:
+        return jsonify({"error": "expected_value must be between 1 and 100 characters"}), 400
+    tolerance = data.get("tolerance")
+    if tolerance is not None and (
+        isinstance(tolerance, bool)
+        or not isinstance(tolerance, (int, float))
+        or not math.isfinite(tolerance)
+        or tolerance < 0
+    ):
+        return jsonify({"error": "tolerance must be a non-negative finite number"}), 400
+    validity_hours = data.get("validity_hours", 24)
+    if type(validity_hours) is not int or not 1 <= validity_hours <= 168:
+        return jsonify({"error": "validity_hours must be an integer from 1 to 168"}), 400
+    is_required = data.get("is_required", True)
+    is_active = data.get("is_active", True)
+    if not isinstance(is_required, bool) or not isinstance(is_active, bool):
+        return jsonify({"error": "is_required and is_active must be booleans"}), 400
+    if is_required and not is_active:
+        return jsonify({"error": "Required quality control must be active"}), 400
+
+    db.session.query(Laboratory.id).filter_by(
+        id=current_user.laboratory_id
+    ).with_for_update().first()
+    configuration = QualityControlConfiguration(
+        laboratory_id=current_user.laboratory_id,
+        catalog_id=catalog.id if catalog else None,
+        method=method.strip() if method else None,
+        control_type=control_type.strip().upper(),
+        expected_value=expected_value,
+        tolerance=float(tolerance) if tolerance is not None else None,
+        validity_hours=validity_hours,
+        is_required=is_required,
+        is_active=is_active
+    )
+    try:
+        db.session.add(configuration)
+        db.session.flush()
+        record_audit(
+            action="CREATE",
+            entity_type="QualityControlConfiguration",
+            entity_id=configuration.id,
+            actor_id=current_user.id,
+            new_values=serialize_qc_configuration(configuration)
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Quality control configuration creation failed")
+        return jsonify({"error": "Unable to create quality control configuration"}), 500
+    return jsonify(serialize_qc_configuration(configuration)), 201
+
+@app.route("/quality-control/configurations/<int:configuration_id>", methods=["PATCH"])
+@roles_required("admin")
+def update_quality_control_configuration(configuration_id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    db.session.query(Laboratory.id).filter_by(
+        id=current_user.laboratory_id
+    ).with_for_update().first()
+    configuration = QualityControlConfiguration.query.filter_by(
+        id=configuration_id,
+        laboratory_id=current_user.laboratory_id
+    ).first()
+    if not configuration:
+        return jsonify({"error": "Quality control configuration not found"}), 404
+    data = request.get_json(silent=True)
+    allowed = {
+        "expected_value",
+        "tolerance",
+        "validity_hours",
+        "is_required",
+        "is_active"
+    }
+    if not isinstance(data, dict) or not data or set(data) - allowed:
+        return jsonify({"error": "Only expected value, tolerance, required, or active status may be updated"}), 400
+    values = {}
+    if "expected_value" in data:
+        value = data["expected_value"]
+        if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+            return jsonify({"error": "expected_value must be text or a finite number"}), 400
+        value = str(value).strip()
+        if not value or len(value) > 100:
+            return jsonify({"error": "expected_value must be between 1 and 100 characters"}), 400
+        values["expected_value"] = value
+    if "tolerance" in data:
+        tolerance = data["tolerance"]
+        if tolerance is not None and (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+            or not math.isfinite(tolerance)
+            or tolerance < 0
+        ):
+            return jsonify({"error": "tolerance must be a non-negative finite number"}), 400
+        values["tolerance"] = float(tolerance) if tolerance is not None else None
+    if "validity_hours" in data:
+        validity_hours = data["validity_hours"]
+        if type(validity_hours) is not int or not 1 <= validity_hours <= 168:
+            return jsonify({"error": "validity_hours must be an integer from 1 to 168"}), 400
+        values["validity_hours"] = validity_hours
+    for field in ("is_required", "is_active"):
+        if field in data:
+            if not isinstance(data[field], bool):
+                return jsonify({"error": f"{field} must be a boolean"}), 400
+            values[field] = data[field]
+    if configuration.is_required and (
+        values.get("is_required", True) is False
+        or values.get("is_active", True) is False
+    ):
+        return jsonify({
+            "error": "Required quality control cannot be made optional or inactive"
+        }), 409
+    before = serialize_qc_configuration(configuration)
+    changed = any(getattr(configuration, key) != value for key, value in values.items())
+    for field, value in values.items():
+        setattr(configuration, field, value)
+    if changed:
+        configuration.version += 1
+    try:
+        record_audit(
+            action="UPDATE",
+            entity_type="QualityControlConfiguration",
+            entity_id=configuration.id,
+            actor_id=current_user.id,
+            old_values=before,
+            new_values=serialize_qc_configuration(configuration)
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Quality control configuration update failed")
+        return jsonify({"error": "Unable to update quality control configuration"}), 500
+    return jsonify(serialize_qc_configuration(configuration)), 200
+
+@app.route("/quality-control/records", methods=["GET"])
+@roles_required("admin", "technician", "reviewer", "readonly")
+def get_quality_control_records():
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    query = QualityControlRecord.query.filter_by(
+        laboratory_id=current_user.laboratory_id
+    )
+    test_id = request.args.get("test_id", type=int)
+    if test_id is not None:
+        query = query.filter_by(test_id=test_id)
+    records = query.order_by(
+        QualityControlRecord.created_at.desc(),
+        QualityControlRecord.id.desc()
+    ).all()
+    return jsonify([serialize_qc_record(record) for record in records]), 200
+
+@app.route("/quality-control/records", methods=["POST"])
+@roles_required("admin", "technician")
+def create_quality_control_record():
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    if set(data) - {"configuration_id", "test_id", "observed_value"}:
+        return jsonify({"error": "Unsupported quality control record field"}), 400
+    configuration_id = data.get("configuration_id")
+    test_id = data.get("test_id")
+    observed_value = data.get("observed_value")
+    if type(configuration_id) is not int or type(test_id) is not int:
+        return jsonify({"error": "configuration_id and test_id must be integers"}), 400
+    if not isinstance(observed_value, (str, int, float)) or isinstance(observed_value, bool):
+        return jsonify({"error": "observed_value is required"}), 400
+    observed_value = str(observed_value).strip()
+    if not observed_value or len(observed_value) > 100:
+        return jsonify({"error": "observed_value must be between 1 and 100 characters"}), 400
+    db.session.query(Laboratory.id).filter_by(
+        id=current_user.laboratory_id
+    ).with_for_update().first()
+    configuration = QualityControlConfiguration.query.filter_by(
+        id=configuration_id,
+        laboratory_id=current_user.laboratory_id,
+        is_active=True
+    ).first()
+    test = test_for_laboratory(test_id, current_user.laboratory_id)
+    if not configuration or not test:
+        return jsonify({"error": "Quality control configuration or test not found"}), 404
+    matches_target = (
+        configuration.catalog_id is not None
+        and configuration.catalog_id == test.catalog_id
+    ) or (
+        configuration.method
+        and test.catalog
+        and configuration.method.casefold()
+        == (test.catalog.method or "").casefold()
+    )
+    if not matches_target:
+        return jsonify({"error": "Quality control configuration does not apply to this test"}), 400
+
+    expected_value = configuration.expected_value
+    try:
+        expected_numeric = float(expected_value)
+        observed_numeric = float(observed_value)
+        numeric_expected = math.isfinite(expected_numeric) and math.isfinite(observed_numeric)
+    except ValueError:
+        numeric_expected = False
+    if numeric_expected:
+        status = (
+            "PASS"
+            if abs(observed_numeric - expected_numeric)
+            <= (configuration.tolerance or 0)
+            else "FAIL"
+        )
+    else:
+        status = "PASS" if observed_value.casefold() == expected_value.casefold() else "FAIL"
+
+    record = QualityControlRecord(
+        laboratory_id=current_user.laboratory_id,
+        configuration_id=configuration.id,
+        test_id=test.id,
+        expected_value_snapshot=expected_value,
+        tolerance_snapshot=configuration.tolerance,
+        configuration_version_snapshot=configuration.version,
+        observed_value=observed_value,
+        status=status,
+        operator_id=current_user.id
+    )
+    try:
+        db.session.add(record)
+        db.session.flush()
+        record_audit(
+            action="CREATE",
+            entity_type="QualityControlRecord",
+            entity_id=record.id,
+            actor_id=current_user.id,
+            new_values={
+                "configuration_id": configuration.id,
+                "test_id": test.id,
+                "expected_value": expected_value,
+                "observed_value": observed_value,
+                "status": status
+            }
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Quality control record creation failed")
+        return jsonify({"error": "Unable to save quality control record"}), 500
+    return jsonify(serialize_qc_record(record)), 201
+
+@app.route("/registrations/<int:id>/investigation", methods=["PATCH"])
+@roles_required("admin", "technician", "reviewer")
+def update_registration_investigation(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    registration = Registration.query.filter_by(
+        id=id,
+        laboratory_id=current_user.laboratory_id
+    ).first()
+    if not registration:
+        return jsonify({"error": "Registration not found"}), 404
+    return save_investigation_update(registration, "registration", current_user)
+
+@app.route("/orders/<int:id>/investigation", methods=["PATCH"])
+@roles_required("admin", "technician", "reviewer")
+def update_order_investigation(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    order = (
+        Order.query
+        .join(Patient, Order.patient_id == Patient.id)
+        .filter(
+            Order.id == id,
+            Patient.laboratory_id == current_user.laboratory_id
+        )
+        .first()
+    )
+    if not order:
+        return jsonify({"error": "Order not found"}), 404
+    return save_investigation_update(order, "order", current_user)
+
+def save_investigation_update(subject, subject_type, current_user):
+    data = request.get_json(silent=True)
+    allowed = {
+        "suspected_diseases",
+        "investigation_notes",
+        "preliminary_findings",
+        "final_conclusion"
+    }
+    if not isinstance(data, dict) or not data or set(data) - allowed:
+        return jsonify({"error": "Only investigation fields may be updated"}), 400
+
+    values = {}
+    if "suspected_diseases" in data:
+        diseases = data["suspected_diseases"]
+        if (
+            not isinstance(diseases, list)
+            or len(diseases) > 50
+            or any(not isinstance(item, str) or not item.strip() or len(item.strip()) > 200 for item in diseases)
+        ):
+            return jsonify({"error": "suspected_diseases must be a list of up to 50 non-empty text values"}), 400
+        values["suspected_diseases"] = [item.strip() for item in diseases]
+    for field in ("investigation_notes", "preliminary_findings", "final_conclusion"):
+        if field in data:
+            value = data[field]
+            if value is not None and (
+                not isinstance(value, str) or len(value) > 10000
+            ):
+                return jsonify({"error": f"{field} must be text up to 10000 characters"}), 400
+            values[field] = value.strip() if value else None
+
+    old_values = {field: getattr(subject, field) for field in values}
+    for field, value in values.items():
+        setattr(subject, field, value)
+    update = InvestigationUpdate(
+        registration_id=subject.id if subject_type == "registration" else None,
+        order_id=subject.id if subject_type == "order" else None,
+        laboratory_id=current_user.laboratory_id,
+        actor_id=current_user.id,
+        **values
+    )
+    try:
+        db.session.add(update)
+        record_audit(
+            action="UPDATE",
+            entity_type=(
+                "RegistrationInvestigation"
+                if subject_type == "registration"
+                else "OrderInvestigation"
+            ),
+            entity_id=subject.id,
+            actor_id=current_user.id,
+            old_values=old_values,
+            new_values=values
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        app.logger.exception("Investigation update failed")
+        return jsonify({"error": "Unable to update investigation"}), 500
+    response = {
+        "id": subject.id,
+        "suspected_diseases": subject.suspected_diseases or [],
+        "investigation_notes": subject.investigation_notes,
+        "preliminary_findings": subject.preliminary_findings,
+        "final_conclusion": subject.final_conclusion
+    }
+    if subject_type == "registration":
+        response["registration_number"] = subject.registration_number
+    else:
+        response["order_number"] = subject.order_number
+    return jsonify(response), 200
+
+@app.route("/registrations/<int:id>/report", methods=["GET"])
+@roles_required("admin", "technician", "reviewer", "readonly")
+def get_registration_report(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    registration = Registration.query.filter_by(
+        id=id,
+        laboratory_id=current_user.laboratory_id
+    ).first()
+    if not registration:
+        return jsonify({"error": "Registration not found"}), 404
+    tests = (
+        Test.query
+        .join(Sample, Test.sample_id == Sample.id)
+        .filter(Sample.registration_id == registration.id)
+        .order_by(Test.id)
+        .all()
+    )
+    if not tests:
+        return jsonify({"error": "A final report requires at least one assigned test"}), 409
+    unavailable = []
+    for test in tests:
+        latest_result = Result.query.filter_by(test_id=test.id).order_by(
+            Result.created_at.desc(),
+            Result.id.desc()
+        ).first()
+        if not latest_result or latest_result.status != "RELEASED":
+            unavailable.append({
+                "test_id": test.id,
+                "test_name": test.test_name,
+                "status": latest_result.status if latest_result else "INCOMPLETE"
+            })
+            continue
+        qc_issues = qc_release_check(test, current_user.laboratory_id)
+        if qc_issues:
+            unavailable.append({
+                "test_id": test.id,
+                "test_name": test.test_name,
+                "status": "QUALITY_CONTROL",
+                "quality_control": qc_issues
+            })
+    if unavailable:
+        return jsonify({
+            "error": "Final report is unavailable until all required tests, reviews, and quality control are complete",
+            "incomplete_tests": unavailable
+        }), 409
+
+    laboratory = db.session.get(Laboratory, current_user.laboratory_id)
+    samples = []
+    for sample in sorted(registration.samples, key=lambda item: item.id):
+        sample_tests = []
+        for test in sorted(sample.tests, key=lambda item: item.id):
+            result = Result.query.filter_by(test_id=test.id).order_by(
+                Result.created_at.desc(),
+                Result.id.desc()
+            ).first()
+            sample_tests.append({
+                **serialize_result(result),
+                "method": result.method_snapshot or (
+                    test.catalog.method if test.catalog else None
+                )
+            })
+        samples.append({
+            "id": sample.id,
+            "sample_number": sample.sample_number,
+            "sample_type": sample.sample_type,
+            "tests": sample_tests
+        })
+    return jsonify({
+        "laboratory": {
+            "id": laboratory.id,
+            "name": laboratory.name,
+            "lab_type": laboratory.lab_type
+        },
+        "registration": {
+            "id": registration.id,
+            "registration_number": registration.registration_number,
+            "registration_type": registration.registration_type,
+            "context_data": registration.context_data,
+            "suspected_diseases": registration.suspected_diseases or [],
+            "investigation_notes": registration.investigation_notes,
+            "preliminary_findings": registration.preliminary_findings,
+            "final_conclusion": registration.final_conclusion
+        },
+        "farm_name": registration.farm.name if registration.farm else None,
+        "flock_number": registration.flock.flock_number if registration.flock else None,
+        "samples": samples,
+        "generated_at": datetime.now(timezone.utc).isoformat()
+    }), 200
+
+@app.route("/orders/<int:id>/report", methods=["GET"])
+@roles_required("admin", "technician", "reviewer", "readonly")
+def get_order_report(id):
+    current_user = db.session.get(User, int(get_jwt_identity()))
+    order = (
+        Order.query
+        .join(Patient, Order.patient_id == Patient.id)
+        .filter(
+            Order.id == id,
+            Patient.laboratory_id == current_user.laboratory_id
+        )
+        .first()
+    )
+    if not order:
+        return jsonify({"error": "Order not found"}), 404
+    tests = (
+        Test.query
+        .join(Sample, Test.sample_id == Sample.id)
+        .filter(Sample.order_id == order.id)
+        .order_by(Test.id)
+        .all()
+    )
+    if not tests:
+        return jsonify({"error": "A final report requires at least one assigned test"}), 409
+    unavailable = []
+    for test in tests:
+        latest_result = Result.query.filter_by(test_id=test.id).order_by(
+            Result.created_at.desc(),
+            Result.id.desc()
+        ).first()
+        if not latest_result or latest_result.status != "RELEASED":
+            unavailable.append({
+                "test_id": test.id,
+                "test_name": test.test_name,
+                "status": latest_result.status if latest_result else "INCOMPLETE"
+            })
+            continue
+        qc_issues = qc_release_check(test, current_user.laboratory_id)
+        if qc_issues:
+            unavailable.append({
+                "test_id": test.id,
+                "test_name": test.test_name,
+                "status": "QUALITY_CONTROL",
+                "quality_control": qc_issues
+            })
+    if unavailable:
+        return jsonify({
+            "error": "Final report is unavailable until all required tests, reviews, and quality control are complete",
+            "incomplete_tests": unavailable
+        }), 409
+    laboratory = db.session.get(Laboratory, current_user.laboratory_id)
+    samples = []
+    for sample in sorted(order.samples, key=lambda item: item.id):
+        sample_tests = []
+        for test in sorted(sample.tests, key=lambda item: item.id):
+            result = Result.query.filter_by(test_id=test.id).order_by(
+                Result.created_at.desc(),
+                Result.id.desc()
+            ).first()
+            result_data = serialize_result(result)
+            result_data["method"] = result.method_snapshot or (
+                test.catalog.method if test.catalog else None
+            )
+            sample_tests.append(result_data)
+        samples.append({
+            "id": sample.id,
+            "sample_number": sample.sample_number,
+            "sample_type": sample.sample_type,
+            "tests": sample_tests
+        })
+    return jsonify({
+        "laboratory": {
+            "id": laboratory.id,
+            "name": laboratory.name,
+            "lab_type": laboratory.lab_type
+        },
+        "order": {
+            "id": order.id,
+            "order_number": order.order_number,
+            "patient_name": (
+                f"{order.patient.first_name} {order.patient.last_name}"
+            ),
+            "patient_id": order.patient_id,
+            "suspected_diseases": order.suspected_diseases or [],
+            "investigation_notes": order.investigation_notes,
+            "preliminary_findings": order.preliminary_findings,
+            "final_conclusion": order.final_conclusion
+        },
+        "samples": samples,
+        "generated_at": datetime.now(timezone.utc).isoformat()
     }), 200
 
 @app.route("/auth/register", methods=["POST"])
@@ -3746,9 +4980,10 @@ def register_user():
         return jsonify({"error": "Registration is disabled"}), 403
 
     data = request.get_json(silent=True)
-
     if not isinstance(data, dict):
         return jsonify({"error": "A JSON object is required"}), 400
+    if set(data) - {"result_value", "reason"}:
+        return jsonify({"error": "Only result_value and reason may be corrected"}), 400
 
     username = data.get("username")
     email = data.get("email")
@@ -5608,6 +6843,10 @@ def get_registrations():
                 "farm_id": registration.farm_id,
                 "flock_id": registration.flock_id,
                 "context_data": registration.context_data,
+                "suspected_diseases": registration.suspected_diseases or [],
+                "investigation_notes": registration.investigation_notes,
+                "preliminary_findings": registration.preliminary_findings,
+                "final_conclusion": registration.final_conclusion,
                 "created_at": registration.created_at.isoformat()
             }
             for registration in registrations

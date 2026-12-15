@@ -1,5 +1,14 @@
 const API_BASE = '/api'
 
+class ApiError extends Error {
+  constructor(message, status, data) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.data = data
+  }
+}
+
 async function handleResponse(
   response,
   fallbackMessage = `Request failed: ${response.status}`
@@ -32,8 +41,11 @@ async function handleResponse(
 
   if (!response.ok) {
     const serverMessage =
-      data && typeof data === 'object' && (data.error || data.message)
-    throw new Error(serverMessage || fallbackMessage)
+      data && typeof data === 'object' && (
+        (typeof data.error === 'string' && data.error) ||
+        (typeof data.message === 'string' && data.message)
+      )
+    throw new ApiError(serverMessage || fallbackMessage, response.status, data)
   }
 
   return data
@@ -209,10 +221,162 @@ export async function updateResultStatus(token, resultId, status) {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(
+        typeof status === 'string' ? { status } : status
+      ),
     }
   )
 
+  return handleResponse(response)
+}
+
+export async function submitResultForReview(token, resultId) {
+  const response = await fetch(
+    `${API_BASE}/results/${encodeURIComponent(resultId)}/submit`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function submitLegacyFinalForReview(token, resultId, reason) {
+  const response = await fetch(
+    `${API_BASE}/results/${encodeURIComponent(resultId)}/legacy-review`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ reason }),
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function correctResult(token, resultId, correction) {
+  const response = await fetch(
+    `${API_BASE}/results/${encodeURIComponent(resultId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(correction),
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function getQualityControlConfigurations(token) {
+  return authenticatedGet('/quality-control/configurations', token)
+}
+
+export async function createQualityControlConfiguration(token, values) {
+  const response = await fetch(`${API_BASE}/quality-control/configurations`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(values),
+  })
+  return handleResponse(response)
+}
+
+export async function updateQualityControlConfiguration(token, id, values) {
+  const response = await fetch(
+    `${API_BASE}/quality-control/configurations/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(values),
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function getQualityControlRecords(token, testId) {
+  const query = testId ? `?test_id=${encodeURIComponent(testId)}` : ''
+  return authenticatedGet(`/quality-control/records${query}`, token)
+}
+
+export async function createQualityControlRecord(token, values) {
+  const response = await fetch(`${API_BASE}/quality-control/records`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(values),
+  })
+  return handleResponse(response)
+}
+
+export async function getRegistrations(token) {
+  const response = await fetch(`${API_BASE}/registrations`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  const data = await handleResponse(response)
+  if (!Array.isArray(data.registrations)) {
+    throw new Error('Invalid registration data received')
+  }
+  return data.registrations
+}
+
+export async function updateRegistrationInvestigation(token, registrationId, values) {
+  const response = await fetch(
+    `${API_BASE}/registrations/${encodeURIComponent(registrationId)}/investigation`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(values),
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function updateOrderInvestigation(token, orderId, values) {
+  const response = await fetch(
+    `${API_BASE}/orders/${encodeURIComponent(orderId)}/investigation`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(values),
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function getRegistrationReport(token, registrationId) {
+  const response = await fetch(
+    `${API_BASE}/registrations/${encodeURIComponent(registrationId)}/report`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  )
+  return handleResponse(response)
+}
+
+export async function getOrderReport(token, orderId) {
+  const response = await fetch(
+    `${API_BASE}/orders/${encodeURIComponent(orderId)}/report`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  )
   return handleResponse(response)
 }
 
